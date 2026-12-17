@@ -1,0 +1,19 @@
+# Plejd Dashboard for hass-plejd
+
+The Devices and Log tabs of the sidebar dashboard from [8408323/ha-plejd](https://github.com/8408323/ha-plejd) (MIT, see LICENSE.ha-plejd),
+running on top of [thomasloven/hass-plejd](https://github.com/thomasloven/hass-plejd).
+hass-plejd keeps doing all Plejd communication; this integration (`plejd_panel`) only adds the panel.
+
+- Rooms = Home Assistant areas that contain hass-plejd lights (hass-plejd creates them from your Plejd rooms).
+- Renaming lights/rooms in the panel changes Home Assistant only, never the Plejd app/cloud.
+- Not included: Automations, Log and Settings tabs, Add device, holiday mode, room-group lights.
+
+Install: copy `custom_components/plejd_panel` to `<config>/custom_components/`, restart, add the "Plejd Dashboard" integration.
+Update the panel from upstream: `scripts/update.sh vX.Y.Z` (needs git, node 22), then commit.
+
+## Log tab (v0.2.0)
+Activity log built only from Home Assistant state changes of hass-plejd lights/switches (30 days, 50 000 entries, own Store).
+Sources: a person (HA user), automation, script, or - for changes from outside HA - "Switch or remote (likely)" /
+"Plejd scene (likely)" / "Plejd motion sensor (likely)" when hass-plejd's event/motion entity fired within 3 s before,
+otherwise "Outside Home Assistant". Plejd schedules and app-vs-wall-switch cannot be told apart (hass-plejd has no mesh
+knowledge). Night watch alerts work as in ha-plejd.
