@@ -1,0 +1,15 @@
+all_off:
+  name: All Plejd lights off
+  description: Turn off every light that belongs to hass-plejd.
+update_room:
+  name: Rename a room
+  description: Rename a room (a Home Assistant area) used by the dashboard.
+  fields:
+    room_id:
+      required: true
+      selector:
+        text:
+    title:
+      required: true
+      selector:
+        text:

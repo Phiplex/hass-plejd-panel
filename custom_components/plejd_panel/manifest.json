@@ -1,0 +1,15 @@
+{
+  "domain": "plejd_panel",
+  "name": "Plejd Dashboard (for hass-plejd)",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "after_dependencies": ["plejd"],
+  "documentation": "https://github.com/YOUR-USER/plejd-panel",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/YOUR-USER/plejd-panel/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.2.0"
+}
