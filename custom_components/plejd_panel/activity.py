@@ -39,6 +39,8 @@ TRIGGER_WINDOW = 3.0
 SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
 UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
 MOTION_WINDOW = 10.0  # lamps in the motion sensor's room
+# hass-plejd shows a lamp as off as soon as it connects; the real state arrives afterwards.
+CONNECT_SETTLE = 60.0
 CHECK_DELAY = 20.0  # seconds after a scene or schedule before its lamps are compared with the site data
 # An event entity restores its last event after a restart or reconnect; older timestamps are not news.
 MAX_EVENT_AGE = timedelta(seconds=30)
@@ -82,6 +84,8 @@ class PlejdActivityLog:
         self._nights: dict[str, datetime] = {}  # schedules now in night mode: name -> start
         self.alerts: dict[str, Any] = dict(DEFAULT_ALERTS)
         self._unsubs: list = []
+        self._started = 0.0
+        self._online: dict[str, float] = {}  # lamps that recently (re)connected: entity_id -> when
         self._checks: list[dict[str, Any]] = []  # scenes and schedules waiting to be verified
 
     async def async_load(self) -> None:
@@ -97,6 +101,7 @@ class PlejdActivityLog:
     @callback
     def async_start(self) -> None:
         bus = self.hass.bus
+        self._started = time.monotonic()
         self._unsubs = [
             bus.async_listen("state_changed", self._on_state_changed),
             bus.async_listen("automation_triggered", self._on_run),
@@ -317,9 +322,13 @@ class PlejdActivityLog:
     @callback
     def _on_state_changed(self, event) -> None:
         old, new = event.data.get("old_state"), event.data.get("new_state")
-        if old is None or new is None:
+        if new is None:
             return
         entity_id = new.entity_id
+        if new.state not in _IGNORED_STATES and (old is None or old.state in _IGNORED_STATES):
+            self._online[entity_id] = time.monotonic()
+        if old is None:
+            return
         domain = entity_id.split(".")[0]
         if domain in ("event", "binary_sensor"):
             self._on_report(domain, old, new)
@@ -346,6 +355,8 @@ class PlejdActivityLog:
             "state": new.state,
             "source": self._source(new, reg is not None),
         }
+        if self._still_connecting(entity_id, entry["source"]):
+            return
         if at := entry["source"].pop("_at", None):
             # Show when the cause happened; keep when the lamp reported it.
             entry["t"], entry["t_seen"] = at, entry["t"]
@@ -355,6 +366,13 @@ class PlejdActivityLog:
             entry["brightness"] = pct
         self._add(entry)
         self._maybe_alert(entry)
+
+    def _still_connecting(self, entity_id: str, source: dict[str, Any]) -> bool:
+        """An unexplained change just after start-up or reconnect is the real state arriving, not a switching."""
+        if source["kind"] != "external" or entity_id.startswith("alarm_control_panel."):
+            return False
+        since = max(self._started, self._online.get(entity_id, 0.0))
+        return time.monotonic() - since < CONNECT_SETTLE
 
     def _on_report(self, domain: str, old, new) -> None:
         """A Plejd button press, scene activation or motion: remembered to explain light changes just after."""
@@ -425,6 +443,8 @@ class PlejdActivityLog:
             "source": self._source(new, True),
         }
         entry["source"].pop("_at", None)
+        if self._still_connecting(new.entity_id, entry["source"]):
+            return
         if room := self._room_name(reg):
             entry["room"] = room
         self._dims[new.entity_id] = (now, entry)
