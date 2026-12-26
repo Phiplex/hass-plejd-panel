@@ -34,6 +34,10 @@ MAX_ENTRIES = 50000
 DIM_SETTLE = 3.0  # a dim is finished once the level has stayed put this long
 # How long after a Plejd button press, motion or scene a light change is credited to it.
 TRIGGER_WINDOW = 3.0
+# Lamps report their new state one by one over the mesh, so the reports after one command can be spread out.
+SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
+UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
+MOTION_WINDOW = 10.0  # lamps in the motion sensor's room
 # An event entity restores its last event after a restart or reconnect; older timestamps are not news.
 MAX_EVENT_AGE = timedelta(seconds=30)
 # Plejd's hidden scene for a schedule's night mode is named "<schedule> Nattläge".
@@ -71,7 +75,7 @@ class PlejdActivityLog:
         self._calls: OrderedDict[str, float] = hass.data.setdefault(_DATA_CALLS, OrderedDict())
         self._can_save = False  # off until the stored log has been read: saving after a failed read would replace it
         self._dims: dict[str, tuple[float, dict[str, Any]]] = {}
-        self._triggers: list[tuple[float, dict[str, Any]]] = []  # recent Plejd button/motion/scene reports
+        self._triggers: list[dict[str, Any]] = []  # recent Plejd button/motion/scene reports
         self._scene_call: tuple[float, dict[str, Any]] | None = None  # a scene run from HA: when, by whom
         self._nights: dict[str, datetime] = {}  # schedules now in night mode: name -> start
         self.alerts: dict[str, Any] = dict(DEFAULT_ALERTS)
@@ -143,18 +147,93 @@ class PlejdActivityLog:
             return {"kind": "user", "user_id": ctx.user_id}
         return None
 
-    def _note_trigger(self, source: dict[str, Any]) -> None:
+    def _note_trigger(
+        self,
+        source: dict[str, Any],
+        *,
+        window: float = TRIGGER_WINDOW,
+        members: set[str] | None = None,
+        want: str | None = None,
+        room: str | None = None,
+    ) -> None:
         now = time.monotonic()
-        self._triggers = [(t, s) for t, s in self._triggers if now - t <= TRIGGER_WINDOW][-20:]
-        self._triggers.append((now, source))
+        self._triggers = [t for t in self._triggers if now - t["time"] <= SCENE_WINDOW][-20:]
+        self._triggers.append(
+            {
+                "time": now,
+                "at": dt_util.utcnow().isoformat(),
+                "source": source,
+                "window": window,
+                "members": members,  # only these lamps, if known
+                "want": want,  # only changes to "on" or "off"
+                "room": room,  # only lamps in this room
+                "used": set(),  # lamps already credited: a later change has another cause
+            }
+        )
 
-    def _recent_trigger(self, since: float | None = None) -> dict[str, Any] | None:
-        """The newest Plejd report within the window (and after `since`, if given)."""
+    def _recent_trigger(self, state, since: float | None = None) -> dict[str, Any] | None:
+        """The newest Plejd report that can explain this change (and came after `since`, if given)."""
         now = time.monotonic()
-        for t, source in reversed(self._triggers):
-            if now - t <= TRIGGER_WINDOW and (since is None or t > since):
-                return dict(source)
+        entity_id = state.entity_id
+        for t in reversed(self._triggers):
+            if now - t["time"] > t["window"] or (since is not None and t["time"] <= since):
+                continue
+            if t["want"] and state.state != t["want"]:
+                continue
+            if t["members"] is not None and entity_id not in t["members"]:
+                continue
+            if entity_id in t["used"]:
+                continue
+            if t["room"] is not None and self._room_of(entity_id) != t["room"]:
+                continue
+            return t
         return None
+
+    def _claim(self, trigger: dict[str, Any], entity_id: str) -> dict[str, Any]:
+        trigger["used"].add(entity_id)
+        return {**trigger["source"], "_at": trigger["at"]}
+
+    def _scene_members(self, unique_id: str) -> set[str] | None:
+        """The lamps in a Plejd scene, from the site data hass-plejd downloaded. None if unknown."""
+        scene_id = unique_id.split(":")[0]
+        try:
+            steps = [
+                step
+                for site in self.hass.data.get(HASS_PLEJD_DOMAIN, {}).values()
+                for step in site.manager.cloud._details_raw["sceneSteps"]
+                if step.get("sceneId") == scene_id
+            ]
+            prefixes = tuple(
+                f"{step['deviceId']}:O:{step['output']}" if step.get("output") is not None else f"{step['deviceId']}:O:"
+                for step in steps
+            )
+        except (AttributeError, KeyError, TypeError):
+            return None  # not the data we expect (another hass-plejd version)
+        if not prefixes:
+            return None
+        exact = {p for p in prefixes if not p.endswith(":")}
+        loose = tuple(p for p in prefixes if p.endswith(":"))
+        members = {
+            e.entity_id
+            for e in er.async_get(self.hass).entities.values()
+            if e.platform == HASS_PLEJD_DOMAIN
+            and e.domain in _TRACKED_DOMAINS
+            and (e.unique_id in exact or (loose and e.unique_id.startswith(loose)))
+        }
+        return members or None
+
+    def _note_scene(self, source: dict[str, Any], reg: er.RegistryEntry, want: str | None = None) -> None:
+        members = self._scene_members(reg.unique_id)
+        _LOGGER.debug("%s: %s", source["name"], f"{len(members)} lamps" if members else "lamps unknown")
+        # A button pressed just before the scene is most likely what started it.
+        now = time.monotonic()
+        for t in reversed(self._triggers):
+            if t["source"]["kind"] == "plejd_input" and now - t["time"] <= TRIGGER_WINDOW:
+                source = {**source, "name": f"{source['name']}, {t['source']['name']}"}
+                self._triggers.remove(t)
+                break
+        window = SCENE_WINDOW if members else UNKNOWN_SCENE_WINDOW
+        self._note_trigger(source, window=window, members=members, want=want)
 
     def _source(self, state, tracked_light: bool) -> dict[str, Any]:
         ha = self._ha_source(state.context)
@@ -162,15 +241,17 @@ class PlejdActivityLog:
         if ha:
             # HA keeps a call's context on the entity for a few seconds, so a wall switch pressed just after
             # an HA command would wear that command's context: a Plejd report after the call explains it better.
-            if called is not None and (trigger := self._recent_trigger(since=called)):
-                return trigger
+            if called is not None and (trigger := self._recent_trigger(state, since=called)):
+                return self._claim(trigger, state.entity_id)
             return ha
         if not tracked_light:  # an alarm panel: its own integration may know who changed it
             changed_by = state.attributes.get("changed_by")
             return {"kind": "alarm", "name": changed_by} if changed_by else {"kind": "external"}
         if self._scene_call and time.monotonic() - self._scene_call[0] <= TRIGGER_WINDOW * 2:
             return dict(self._scene_call[1])
-        return self._recent_trigger() or {"kind": "external"}
+        if trigger := self._recent_trigger(state):
+            return self._claim(trigger, state.entity_id)
+        return {"kind": "external"}
 
     # ---- state changes -------------------------------------------------------------------------
 
@@ -210,6 +291,9 @@ class PlejdActivityLog:
             "state": new.state,
             "source": self._source(new, reg is not None),
         }
+        if at := entry["source"].pop("_at", None):
+            # Show when the cause happened; keep when the lamp reported it.
+            entry["t"], entry["t_seen"] = at, entry["t"]
         if reg is not None and (room := self._room_name(reg)):
             entry["room"] = room
         if reg is not None and (pct := _pct(new)) is not None:
@@ -233,13 +317,17 @@ class PlejdActivityLog:
             if event_type == "press":
                 self._note_trigger({"kind": "plejd_input", "name": name})
             elif event_type == "activated":
-                self._note_trigger(self._scene_source((reg.original_name or name).removesuffix(" activated"), reg))
+                self._note_scene(self._scene_source((reg.original_name or name).removesuffix(" activated"), reg), reg)
             elif event_type == "deactivated":
                 scene = (reg.original_name or name).removesuffix(" deactivated")
                 self._nights.pop(scene, None)
-                self._note_trigger({"kind": "plejd_schedule", "name": f"{scene} (off)"})
+                self._note_scene({"kind": "plejd_schedule", "name": f"{scene} (off)"}, reg, want="off")
         elif new.attributes.get("device_class") == "motion" and new.state == "on":
-            self._note_trigger({"kind": "plejd_motion", "name": name})
+            source = {"kind": "plejd_motion", "name": name}
+            if room := self._room_of(new.entity_id):
+                self._note_trigger(source, window=MOTION_WINDOW, want="on", room=room)
+            else:
+                self._note_trigger(source)
 
     def _scene_source(self, scene: str, reg: er.RegistryEntry) -> dict[str, Any]:
         """Tell night mode, a schedule turning on and an ordinary scene apart."""
@@ -281,10 +369,15 @@ class PlejdActivityLog:
             "to": after,
             "source": self._source(new, True),
         }
+        entry["source"].pop("_at", None)
         if room := self._room_name(reg):
             entry["room"] = room
         self._dims[new.entity_id] = (now, entry)
         self._add(entry)
+
+    def _room_of(self, entity_id: str) -> str | None:
+        reg = self._plejd_entry(entity_id)
+        return self._room_name(reg) if reg else None
 
     def _room_name(self, reg: er.RegistryEntry) -> str | None:
         """The room: the Home Assistant area of the entity or its device (hass-plejd sets it from the Plejd room)."""
@@ -407,11 +500,15 @@ async def ws_list(hass: HomeAssistant, connection, msg) -> None:
         connection.send_error(msg["id"], "invalid_time", "start/end must be ISO times")
         return
     log.prune()
-    picked = [
-        e
-        for e in reversed(log.entries)
-        if (start is None or _utc(e["t"]) >= start) and (end is None or _utc(e["t"]) < end)
-    ]
+    picked = sorted(
+        (
+            e
+            for e in reversed(log.entries)
+            if (start is None or _utc(e["t"]) >= start) and (end is None or _utc(e["t"]) < end)
+        ),
+        key=lambda e: _utc(e["t"]),
+        reverse=True,
+    )
     entries = picked[: msg["limit"]]  # newest first
     names: dict[str, str] = {}
     for entry in entries:
