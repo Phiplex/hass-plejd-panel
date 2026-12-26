@@ -17,3 +17,8 @@ Sources: a person (HA user), automation, script, or - for changes from outside H
 "Plejd scene (likely)" / "Plejd motion sensor (likely)" when hass-plejd's event/motion entity fired within 3 s before,
 otherwise "Outside Home Assistant". Plejd schedules and app-vs-wall-switch cannot be told apart (hass-plejd has no mesh
 knowledge). Night watch alerts work as in ha-plejd.
+
+## Schedules (v0.4.0)
+The Log names the cause as "Plejd schedule: <name> (on / off / night mode start / night mode end)".
+"off" needs the [plejd_schedule_off](https://github.com/Phiplex/hass-plejd-schedule-off) add-on. A schedule is
+recognised as one once it has turned off at least once. Night mode is recognised by Plejd's "<schedule> Nattläge" scene.

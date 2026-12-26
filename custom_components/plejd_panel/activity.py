@@ -34,6 +34,11 @@ MAX_ENTRIES = 50000
 DIM_SETTLE = 3.0  # a dim is finished once the level has stayed put this long
 # How long after a Plejd button press, motion or scene a light change is credited to it.
 TRIGGER_WINDOW = 3.0
+# An event entity restores its last event after a restart or reconnect; older timestamps are not news.
+MAX_EVENT_AGE = timedelta(seconds=30)
+# Plejd's hidden scene for a schedule's night mode is named "<schedule> Nattläge".
+NIGHT_SUFFIX = " Nattläge"
+NIGHT_MAX = timedelta(hours=24)
 _TRACKED_DOMAINS = ("light", "switch")
 _IGNORED_STATES = ("unavailable", "unknown")
 _ALERT_STORE_KEY = f"{DOMAIN}.activity_alerts"
@@ -68,6 +73,7 @@ class PlejdActivityLog:
         self._dims: dict[str, tuple[float, dict[str, Any]]] = {}
         self._triggers: list[tuple[float, dict[str, Any]]] = []  # recent Plejd button/motion/scene reports
         self._scene_call: tuple[float, dict[str, Any]] | None = None  # a scene run from HA: when, by whom
+        self._nights: dict[str, datetime] = {}  # schedules now in night mode: name -> start
         self.alerts: dict[str, Any] = dict(DEFAULT_ALERTS)
         self._unsubs: list = []
 
@@ -216,17 +222,41 @@ class PlejdActivityLog:
         # An event entity goes from "unknown" to a timestamp on its first press, so only the new state is checked.
         if old.state == new.state or new.state in _IGNORED_STATES:
             return
-        if self._plejd_entry(new.entity_id) is None:
+        if (reg := self._plejd_entry(new.entity_id)) is None:
             return
         name = new.attributes.get("friendly_name", new.entity_id)
         if domain == "event":
+            fired = dt_util.parse_datetime(new.state)
+            if fired is None or dt_util.utcnow() - fired > MAX_EVENT_AGE:
+                return
             event_type = new.attributes.get("event_type")
             if event_type == "press":
                 self._note_trigger({"kind": "plejd_input", "name": name})
             elif event_type == "activated":
-                self._note_trigger({"kind": "plejd_scene", "name": name.removesuffix(" activated")})
+                self._note_trigger(self._scene_source((reg.original_name or name).removesuffix(" activated"), reg))
+            elif event_type == "deactivated":
+                scene = (reg.original_name or name).removesuffix(" deactivated")
+                self._nights.pop(scene, None)
+                self._note_trigger({"kind": "plejd_schedule", "name": f"{scene} (off)"})
         elif new.attributes.get("device_class") == "motion" and new.state == "on":
             self._note_trigger({"kind": "plejd_motion", "name": name})
+
+    def _scene_source(self, scene: str, reg: er.RegistryEntry) -> dict[str, Any]:
+        """Tell night mode, a schedule turning on and an ordinary scene apart."""
+        now = dt_util.utcnow()
+        if scene.endswith(NIGHT_SUFFIX):
+            base = scene.removesuffix(NIGHT_SUFFIX)
+            self._nights[base] = now
+            return {"kind": "plejd_schedule", "name": f"{base} (night mode start)"}
+        if (start := self._nights.pop(scene, None)) and now - start < NIGHT_MAX:
+            return {"kind": "plejd_schedule", "name": f"{scene} (night mode end)"}
+        # Only schedules turn off, so a scene that has ever done so is a schedule.
+        twin = reg.unique_id.removesuffix(":activated") + ":deactivated"
+        twin_id = er.async_get(self.hass).async_get_entity_id("event", HASS_PLEJD_DOMAIN, twin)
+        state = self.hass.states.get(twin_id) if twin_id else None
+        if state is not None and state.state not in _IGNORED_STATES:
+            return {"kind": "plejd_schedule", "name": f"{scene} (on)"}
+        return {"kind": "plejd_scene", "name": scene}
 
     def _dim_step(self, new, old, reg) -> None:
         """A brightness change while on: merged into one dim entry until the level settles."""
@@ -341,6 +371,7 @@ _SOURCE_TEXT = {
     "script": "Script: {name}",
     "plejd_input": "Switch or remote: {name} (likely)",
     "plejd_scene": "Plejd scene: {name}",
+    "plejd_schedule": "Plejd schedule: {name}",
     "plejd_motion": "Plejd motion sensor: {name} (likely)",
     "alarm": "Changed by {name}",
 }
