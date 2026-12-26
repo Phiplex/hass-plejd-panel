@@ -21,6 +21,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -38,6 +39,7 @@ TRIGGER_WINDOW = 3.0
 SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
 UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
 MOTION_WINDOW = 10.0  # lamps in the motion sensor's room
+CHECK_DELAY = 20.0  # seconds after a scene or schedule before its lamps are compared with the site data
 # An event entity restores its last event after a restart or reconnect; older timestamps are not news.
 MAX_EVENT_AGE = timedelta(seconds=30)
 # Plejd's hidden scene for a schedule's night mode is named "<schedule> Nattläge".
@@ -80,6 +82,7 @@ class PlejdActivityLog:
         self._nights: dict[str, datetime] = {}  # schedules now in night mode: name -> start
         self.alerts: dict[str, Any] = dict(DEFAULT_ALERTS)
         self._unsubs: list = []
+        self._checks: list[dict[str, Any]] = []  # scenes and schedules waiting to be verified
 
     async def async_load(self) -> None:
         self.entries = list((await self._store.async_load() or {}).get("entries", []))[-MAX_ENTRIES:]
@@ -105,6 +108,9 @@ class PlejdActivityLog:
         for unsub in self._unsubs:
             unsub()
         self._unsubs = []
+        for check in self._checks:
+            check["cancel"]()
+        self._checks = []
         if self._can_save:
             await self._store.async_save({"entries": self.entries})
 
@@ -193,37 +199,82 @@ class PlejdActivityLog:
         trigger["used"].add(entity_id)
         return {**trigger["source"], "_at": trigger["at"]}
 
-    def _scene_members(self, unique_id: str) -> set[str] | None:
-        """The lamps in a Plejd scene, from the site data hass-plejd downloaded. None if unknown."""
+    def _scene_lamps(self, unique_id: str) -> dict[str, str | None] | None:
+        """The lamps in a Plejd scene and what each should be ("on"/"off"), from the site data. None if unknown."""
         scene_id = unique_id.split(":")[0]
+        exact: dict[str, str] = {}
+        loose: dict[str, str] = {}
         try:
-            steps = [
-                step
-                for site in self.hass.data.get(HASS_PLEJD_DOMAIN, {}).values()
-                for step in site.manager.cloud._details_raw["sceneSteps"]
-                if step.get("sceneId") == scene_id
-            ]
-            prefixes = tuple(
-                f"{step['deviceId']}:O:{step['output']}" if step.get("output") is not None else f"{step['deviceId']}:O:"
-                for step in steps
-            )
+            for site in self.hass.data.get(HASS_PLEJD_DOMAIN, {}).values():
+                for step in site.manager.cloud._details_raw["sceneSteps"]:
+                    if step.get("sceneId") != scene_id or step.get("dirtyRemoved"):
+                        continue
+                    state = str(step.get("state", "")).lower()
+                    if step.get("output") is None:
+                        loose[f"{step['deviceId']}:O:"] = state
+                    else:
+                        exact[f"{step['deviceId']}:O:{step['output']}"] = state
         except (AttributeError, KeyError, TypeError):
             return None  # not the data we expect (another hass-plejd version)
-        if not prefixes:
-            return None
-        exact = {p for p in prefixes if not p.endswith(":")}
-        loose = tuple(p for p in prefixes if p.endswith(":"))
-        members = {
-            e.entity_id
-            for e in er.async_get(self.hass).entities.values()
-            if e.platform == HASS_PLEJD_DOMAIN
-            and e.domain in _TRACKED_DOMAINS
-            and (e.unique_id in exact or (loose and e.unique_id.startswith(loose)))
+        lamps: dict[str, str | None] = {}
+        for e in er.async_get(self.hass).entities.values():
+            if e.platform != HASS_PLEJD_DOMAIN or e.domain not in _TRACKED_DOMAINS:
+                continue
+            state = exact.get(e.unique_id)
+            if state is None:
+                state = next((v for k, v in loose.items() if e.unique_id.startswith(k)), None)
+            if state is not None:
+                lamps[e.entity_id] = state if state in ("on", "off") else None
+        return lamps or None
+
+    def _start_check(self, source: dict[str, Any], reg: er.RegistryEntry, expected: dict[str, str]) -> None:
+        for older in self._checks:  # a newer command decides what these lamps should be
+            for entity_id in expected:
+                older["expected"].pop(entity_id, None)
+        check = {
+            "expected": dict(expected),
+            "at": dt_util.utcnow().isoformat(),
+            "source": source,
+            "entity_id": reg.entity_id,
         }
-        return members or None
+
+        @callback
+        def done(_now) -> None:
+            self._finish_check(check)
+
+        check["cancel"] = async_call_later(self.hass, CHECK_DELAY, done)
+        self._checks.append(check)
+
+    @callback
+    def _finish_check(self, check: dict[str, Any]) -> None:
+        self._checks.remove(check)
+        if not (expected := check["expected"]):
+            return
+        wrong = []
+        for entity_id, want in expected.items():
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state != want:
+                name = state.attributes.get("friendly_name", entity_id) if state else entity_id
+                room = self._room_of(entity_id)
+                got = state.state if state else "missing"
+                wrong.append(f"{name}{f' ({room})' if room else ''} is {got}, expected {want}")
+        result = f"check: {len(expected) - len(wrong)} of {len(expected)} as expected"
+        if wrong:
+            result += f" - {'; '.join(wrong[:10])}" + (f" and {len(wrong) - 10} more" if len(wrong) > 10 else "")
+        self._add(
+            {
+                "t": check["at"],
+                "type": "state",
+                "entity_id": check["entity_id"],
+                "name": check["source"]["name"],
+                "state": result,
+                "source": check["source"],
+            }
+        )
 
     def _note_scene(self, source: dict[str, Any], reg: er.RegistryEntry, want: str | None = None) -> None:
-        members = self._scene_members(reg.unique_id)
+        lamps = self._scene_lamps(reg.unique_id)
+        members = set(lamps) if lamps else None
         _LOGGER.debug("%s: %s", source["name"], f"{len(members)} lamps" if members else "lamps unknown")
         # A button pressed just before the scene is most likely what started it.
         now = time.monotonic()
@@ -234,6 +285,10 @@ class PlejdActivityLog:
                 break
         window = SCENE_WINDOW if members else UNKNOWN_SCENE_WINDOW
         self._note_trigger(source, window=window, members=members, want=want)
+        if lamps:
+            # A schedule turning off switches its lamps off, whatever the scene stores.
+            if expected := {e: want or v for e, v in lamps.items() if want or v}:
+                self._start_check(source, reg, expected)
 
     def _source(self, state, tracked_light: bool) -> dict[str, Any]:
         ha = self._ha_source(state.context)

@@ -26,3 +26,8 @@ recognised as one once it has turned off at least once. Night mode is recognised
 ## Timing (v0.4.1)
 Lamps report back one by one, so a cause is credited for up to 15 s (lamps in the scene), 12 s (scene lamps unknown)
 or 10 s (motion, same room). Such entries show the time of the cause.
+
+## Scene check (v0.5.0)
+20 s after a Plejd scene or schedule, the Log compares each of its lamps (on/off only, not dim level) with the
+site data and adds a line "check: N of M as expected", naming the lamps that differ. It uses the state Home
+Assistant has, so it is not proof that each lamp sent a new report. Not checked: single presses and motion.
