@@ -39,6 +39,9 @@ TRIGGER_WINDOW = 3.0
 SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
 UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
 MOTION_WINDOW = 10.0  # lamps in the motion sensor's room
+# pyplejd keeps a motion sensor "on" this long after its last motion report.
+MOTION_COOLDOWN = timedelta(seconds=75)
+NO_MOTION_TOLERANCE = 15.0  # how far (seconds) a change may be from a lamp's no-motion timer and still match it
 # hass-plejd shows a lamp as off as soon as it connects; the real state arrives afterwards.
 CONNECT_SETTLE = 60.0
 CHECK_DELAY = 20.0  # seconds after a scene or schedule before its lamps are compared with the site data
@@ -87,6 +90,7 @@ class PlejdActivityLog:
         self._unsubs: list = []
         self._started = 0.0
         self._online: dict[str, float] = {}  # lamps that recently (re)connected: entity_id -> when
+        self._last_motion: dict[str, tuple[datetime, str]] = {}  # room -> when motion was last seen, sensor
         self._checks: list[dict[str, Any]] = []  # scenes and schedules waiting to be verified
 
     async def async_load(self) -> None:
@@ -204,6 +208,39 @@ class PlejdActivityLog:
     def _claim(self, trigger: dict[str, Any], entity_id: str) -> dict[str, Any]:
         trigger["used"].add(entity_id)
         return {**trigger["source"], "_at": trigger["at"]}
+
+    def _timers(self, unique_id: str) -> list[tuple[int, int, int]]:
+        """A lamp's active Plejd no-motion timers from the site data: (timeout s, dimmed warning s, warning level)."""
+        timers = []
+        try:
+            for site in self.hass.data.get(HASS_PLEJD_DOMAIN, {}).values():
+                for out in site.manager.cloud._details_raw["outputSettings"]:
+                    if f"{out.get('deviceId')}:O:{out.get('output')}" != unique_id:
+                        continue
+                    for mode in ("dayMode", "nightMode"):
+                        t = (out.get("proximityTimer") or {}).get(mode) or {}
+                        if t.get("active") and t.get("timeout"):
+                            timers.append((t["timeout"], t.get("warningTime") or 0, t.get("warningLevel") or 0))
+        except (AttributeError, KeyError, TypeError):
+            return []  # not the data we expect
+        return timers
+
+    def _no_motion(self, source: dict[str, Any], state, reg: er.RegistryEntry) -> dict[str, Any]:
+        """Credit an otherwise unexplained off or dim to a Plejd no-motion timer, if its timing fits."""
+        if source["kind"] != "external" or not (last := self._last_motion.get(self._room_name(reg))):
+            return source
+        elapsed = (state.last_updated - last[0]).total_seconds()
+        brightness = state.attributes.get("brightness")
+        for timeout, warning, level in self._timers(reg.unique_id):
+            if state.state == "off":
+                due = timeout + warning
+            elif warning and brightness is not None and abs(brightness - level) <= LEVEL_TOLERANCE:
+                due = timeout
+            else:
+                continue
+            if abs(elapsed - due) <= NO_MOTION_TOLERANCE:
+                return {"kind": "plejd_nomotion", "name": last[1]}
+        return source
 
     def _scene_lamps(self, unique_id: str) -> dict[str, tuple[str | None, int | None]] | None:
         """The lamps in a Plejd scene and what each should be: ("on"/"off", level 0-255). None if unknown."""
@@ -378,6 +415,8 @@ class PlejdActivityLog:
             "state": new.state,
             "source": self._source(new, reg is not None),
         }
+        if reg is not None:
+            entry["source"] = self._no_motion(entry["source"], new, reg)
         if self._still_connecting(entity_id, entry["source"]):
             return
         if at := entry["source"].pop("_at", None):
@@ -418,7 +457,13 @@ class PlejdActivityLog:
                 scene = (reg.original_name or name).removesuffix(" deactivated")
                 self._nights.pop(scene, None)
                 self._note_scene({"kind": "plejd_schedule", "name": f"{scene} (off)"}, reg, want="off")
-        elif new.attributes.get("device_class") == "motion" and new.state == "on":
+        elif new.attributes.get("device_class") != "motion":
+            return
+        elif old.state == "on" and new.state == "off":
+            if room := self._room_of(new.entity_id):
+                self._last_motion[room] = (new.last_changed - MOTION_COOLDOWN, name)
+        elif new.state == "on":
+            self._last_motion.pop(self._room_of(new.entity_id), None)
             source = {"kind": "plejd_motion", "name": name}
             if room := self._room_of(new.entity_id):
                 self._note_trigger(source, window=MOTION_WINDOW, want="on", room=room)
@@ -463,7 +508,7 @@ class PlejdActivityLog:
             "state": "on",
             "from": before,
             "to": after,
-            "source": self._source(new, True),
+            "source": self._no_motion(self._source(new, True), new, reg),
         }
         entry["source"].pop("_at", None)
         if self._still_connecting(new.entity_id, entry["source"]):
@@ -568,6 +613,7 @@ _SOURCE_TEXT = {
     "plejd_scene": "Plejd scene: {name}",
     "plejd_schedule": "Plejd schedule: {name}",
     "plejd_motion": "Plejd motion sensor: {name} (likely)",
+    "plejd_nomotion": "No motion: {name}",
     "alarm": "Changed by {name}",
 }
 

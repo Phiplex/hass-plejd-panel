@@ -44,3 +44,8 @@ none changed), and names when the scene or schedule ran.
 A dimmable lamp that should be on must also be within 3 of 255 (about 1%) of the level stored in the scene. A lamp
 changed by someone, or still fading, 20 s after the command is listed as different. Lamps that can't be dimmed are
 checked for on/off only.
+
+## No-motion timers (v0.6.0)
+A dim or off with no other known cause is labelled "No motion: <sensor>" when it fits the lamp's Plejd timer
+(delay, dimmed warning time and level, from the site data), counted from the last motion seen by a Plejd motion
+sensor in the same room. Home Assistant must have seen that motion. Sensors outside Plejd are not covered.

@@ -9117,6 +9117,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd scene: {name}",
 		src_plejd_schedule: "Plejd schedule: {name}",
 		src_plejd_motion: "Plejd motion sensor: {name} (likely)",
+		src_plejd_nomotion: "No motion: {name}",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automation or script",
 		srcgrp_app: "Plejd app / Google Home",
@@ -9483,6 +9484,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-scen: {name}",
 		src_plejd_schedule: "Plejd-schema: {name}",
 		src_plejd_motion: "Plejd-rörelsesensor: {name} (troligen)",
+		src_plejd_nomotion: "Ingen rörelse: {name}",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automation eller skript",
 		srcgrp_app: "Plejd-appen / Google Home",
@@ -9849,6 +9851,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-scene: {name}",
 		src_plejd_schedule: "Plejd-tidsplan: {name}",
 		src_plejd_motion: "Plejd-bevegelsessensor: {name} (sannsynligvis)",
+		src_plejd_nomotion: "Ingen bevegelse: {name}",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automasjon eller skript",
 		srcgrp_app: "Plejd-appen / Google Home",
@@ -10215,6 +10218,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-scene: {name}",
 		src_plejd_schedule: "Plejd-tidsplan: {name}",
 		src_plejd_motion: "Plejd-bevægelsessensor: {name} (sandsynligvis)",
+		src_plejd_nomotion: "Ingen bevægelse: {name}",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automatisering eller script",
 		srcgrp_app: "Plejd-appen / Google Home",
@@ -10581,6 +10585,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-tilannevalaistus: {name}",
 		src_plejd_schedule: "Plejd-aikataulu: {name}",
 		src_plejd_motion: "Plejd-liiketunnistin: {name} (todennäköisesti)",
+		src_plejd_nomotion: "Ei liikettä: {name}",
 		srcgrp_ha: "Home Assistant (henkilö)",
 		srcgrp_auto: "Automaatio tai skripti",
 		srcgrp_app: "Plejd-sovellus / Google Home",
@@ -10947,6 +10952,7 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-sena: {name}",
 		src_plejd_schedule: "Plejd-tímaáætlun: {name}",
 		src_plejd_motion: "Plejd-hreyfiskynjari: {name} (líklega)",
+		src_plejd_nomotion: "Engin hreyfing: {name}",
 		srcgrp_ha: "Home Assistant (manneskja)",
 		srcgrp_auto: "Sjálfvirkni eða skrifta",
 		srcgrp_app: "Plejd-appið / Google Home",
@@ -24880,7 +24886,7 @@ var Du = {
 	auto: ["automation", "script"],
 	app: ["plejd_room", "plejd_device"],
 	switch: ["plejd_input"],
-	motion: ["plejd_motion"],
+	motion: ["plejd_motion", "plejd_nomotion"],
 	scene: ["plejd_scene", "plejd_schedule"],
 	alarm: ["alarm"],
 	ext: ["external"]
@@ -24928,7 +24934,8 @@ function Au({ hass: e }) {
 			alarm: t.src_alarm,
 			plejd_scene: t.src_plejd_scene,
 			plejd_schedule: t.src_plejd_schedule,
-			plejd_motion: t.src_plejd_motion
+			plejd_motion: t.src_plejd_motion,
+			plejd_nomotion: t.src_plejd_nomotion
 		}[e.kind] ?? t.src_external, { name: e.name ?? "" });
 		return e.trigger ? `${n} · ${Q(t.log_trigger, { trigger: e.trigger })}` : n;
 	}, j = (e) => {
