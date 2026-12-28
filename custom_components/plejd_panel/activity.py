@@ -250,6 +250,16 @@ class PlejdActivityLog:
         check["cancel"] = async_call_later(self.hass, CHECK_DELAY, done)
         self._checks.append(check)
 
+    def _note_checked(self, old, new) -> None:
+        """Remember when a lamp that is waiting to be checked last changed on/off or level."""
+        if new.state in _IGNORED_STATES or old.state in _IGNORED_STATES:
+            return
+        if old.state == new.state and old.attributes.get("brightness") == new.attributes.get("brightness"):
+            return
+        for check in self._checks:
+            if new.entity_id in check["expected"]:
+                check["last"] = new.last_updated.isoformat()
+
     @callback
     def _finish_check(self, check: dict[str, Any]) -> None:
         self._checks.remove(check)
@@ -268,10 +278,11 @@ class PlejdActivityLog:
             result += f" - {'; '.join(wrong[:10])}" + (f" and {len(wrong) - 10} more" if len(wrong) > 10 else "")
         self._add(
             {
-                "t": check["at"],
+                # Placed at the last change among the checked lamps, or now if none of them changed.
+                "t": check.get("last") or dt_util.utcnow().isoformat(),
                 "type": "state",
                 "entity_id": check["entity_id"],
-                "name": check["source"]["name"],
+                "name": f"{check['source']['name']}, run {_clock(check['at'])}",
                 "state": result,
                 "source": check["source"],
             }
@@ -329,6 +340,7 @@ class PlejdActivityLog:
             self._online[entity_id] = time.monotonic()
         if old is None:
             return
+        self._note_checked(old, new)
         domain = entity_id.split(".")[0]
         if domain in ("event", "binary_sensor"):
             self._on_report(domain, old, new)
@@ -522,6 +534,10 @@ class PlejdActivityLog:
 def _pct(state) -> int | None:
     brightness = state.attributes.get("brightness")
     return round(brightness / 255 * 100) if isinstance(brightness, int | float) else None
+
+
+def _clock(iso: str) -> str:
+    return dt_util.as_local(datetime.fromisoformat(iso)).strftime("%H:%M:%S")
 
 
 def _utc(iso: str) -> datetime:

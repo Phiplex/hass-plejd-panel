@@ -35,3 +35,7 @@ Assistant has, so it is not proof that each lamp sent a new report. Not checked:
 ## Restarts (v0.5.1)
 For 60 s after start-up or a lamp reconnecting, changes with no known cause are not logged (or alerted by Night
 watch), because they are normally the lamps' real states arriving.
+
+## Check time (v0.5.2)
+The check line is placed at the last on/off or level change among the checked lamps (the time the check ran if
+none changed), and names when the scene or schedule ran.
