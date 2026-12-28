@@ -612,15 +612,17 @@ _SOURCE_TEXT = {
     "plejd_input": "Switch or remote: {name} (likely)",
     "plejd_scene": "Plejd scene: {name}",
     "plejd_schedule": "Plejd schedule: {name}",
-    "plejd_motion": "Plejd motion sensor: {name} (likely)",
-    "plejd_nomotion": "No motion: {name}",
+    "plejd_motion": "Motion: {system} {name} (likely)",
+    "plejd_nomotion": "No motion: {system} {name}",
     "alarm": "Changed by {name}",
 }
 
 
 def describe_source(source: dict[str, Any]) -> str:
     """A source as plain English (notifications; the dashboard has its own translations)."""
-    return _SOURCE_TEXT.get(source.get("kind", ""), "Outside Home Assistant").format(name=source.get("name", ""))
+    return _SOURCE_TEXT.get(source.get("kind", ""), "Outside Home Assistant").format(
+        name=source.get("name", ""), system=source.get("system", "Plejd")
+    )
 
 
 # ---- websocket API --------------------------------------------------------------------------------

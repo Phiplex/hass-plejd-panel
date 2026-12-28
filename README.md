@@ -49,3 +49,7 @@ checked for on/off only.
 A dim or off with no other known cause is labelled "No motion: <sensor>" when it fits the lamp's Plejd timer
 (delay, dimmed warning time and level, from the site data), counted from the last motion seen by a Plejd motion
 sensor in the same room. Home Assistant must have seen that motion. Sensors outside Plejd are not covered.
+
+## Motion labels (v0.6.1)
+"Motion: Plejd <sensor> (likely)" and "No motion: Plejd <sensor>". "Plejd" is the default system name; a source
+with a `system` value shows that instead. Older log rows get the new wording too.
