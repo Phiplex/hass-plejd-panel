@@ -90,7 +90,8 @@ class PlejdActivityLog:
         self._unsubs: list = []
         self._started = 0.0
         self._online: dict[str, float] = {}  # lamps that recently (re)connected: entity_id -> when
-        self._last_motion: dict[str, tuple[datetime, str]] = {}  # room -> when motion was last seen, sensor
+        # sensor entity_id -> (last motion, or None while it still sees motion; name; linked lamps; room)
+        self._motion: dict[str, tuple[datetime | None, str, set[str] | None, str | None]] = {}
         self._checks: list[dict[str, Any]] = []  # scenes and schedules waiting to be verified
 
     async def async_load(self) -> None:
@@ -209,6 +210,29 @@ class PlejdActivityLog:
         trigger["used"].add(entity_id)
         return {**trigger["source"], "_at": trigger["at"]}
 
+    def _sensor_lamps(self, unique_id: str) -> set[str] | None:
+        """The lamps a Plejd motion sensor controls: those listing its mesh address among their groups.
+
+        None if the site data shows no such link."""
+        groups: set[str] = set()
+        try:
+            device_id, _, number = unique_id.split(":")
+            for site in self.hass.data.get(HASS_PLEJD_DOMAIN, {}).values():
+                raw = site.manager.cloud._details_raw
+                address = raw["inputAddress"].get(device_id, {}).get(number)
+                if address is None or address == 255:
+                    continue
+                for lamp_id, outputs in raw["outputGroups"].items():
+                    groups.update(f"{lamp_id}:O:{o}" for o, listed in outputs.items() if address in listed)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return None  # not the data we expect
+        lamps = {
+            e.entity_id
+            for e in er.async_get(self.hass).entities.values()
+            if e.platform == HASS_PLEJD_DOMAIN and e.domain in _TRACKED_DOMAINS and e.unique_id in groups
+        }
+        return lamps or None
+
     def _timers(self, unique_id: str) -> list[tuple[int, int, int]]:
         """A lamp's active Plejd no-motion timers from the site data: (timeout s, dimmed warning s, warning level)."""
         timers = []
@@ -227,8 +251,18 @@ class PlejdActivityLog:
 
     def _no_motion(self, source: dict[str, Any], state, reg: er.RegistryEntry) -> dict[str, Any]:
         """Credit an otherwise unexplained off or dim to a Plejd no-motion timer, if its timing fits."""
-        if source["kind"] != "external" or not (last := self._last_motion.get(self._room_name(reg))):
+        if source["kind"] != "external":
             return source
+        room = self._room_name(reg)
+        # Sensors linked to this lamp; one with no known link counts for the lamps in its room.
+        seen = [
+            (when, name)
+            for when, name, lamps, sensor_room in self._motion.values()
+            if (reg.entity_id in lamps if lamps is not None else room is not None and sensor_room == room)
+        ]
+        if not seen or any(when is None for when, _ in seen):
+            return source
+        last = max(seen)
         elapsed = (state.last_updated - last[0]).total_seconds()
         brightness = state.attributes.get("brightness")
         for timeout, warning, level in self._timers(reg.unique_id):
@@ -460,12 +494,15 @@ class PlejdActivityLog:
         elif new.attributes.get("device_class") != "motion":
             return
         elif old.state == "on" and new.state == "off":
-            if room := self._room_of(new.entity_id):
-                self._last_motion[room] = (new.last_changed - MOTION_COOLDOWN, name)
+            lamps, room = self._sensor_lamps(reg.unique_id), self._room_of(new.entity_id)
+            self._motion[new.entity_id] = (new.last_changed - MOTION_COOLDOWN, name, lamps, room)
         elif new.state == "on":
-            self._last_motion.pop(self._room_of(new.entity_id), None)
+            lamps, room = self._sensor_lamps(reg.unique_id), self._room_of(new.entity_id)
+            self._motion[new.entity_id] = (None, name, lamps, room)
             source = {"kind": "plejd_motion", "name": name}
-            if room := self._room_of(new.entity_id):
+            if lamps is not None:
+                self._note_trigger(source, window=MOTION_WINDOW, want="on", members=lamps)
+            elif room:
                 self._note_trigger(source, window=MOTION_WINDOW, want="on", room=room)
             else:
                 self._note_trigger(source)
@@ -613,7 +650,7 @@ _SOURCE_TEXT = {
     "plejd_scene": "Plejd scene: {name}",
     "plejd_schedule": "Plejd schedule: {name}",
     "plejd_motion": "Motion: {system} {name} (likely)",
-    "plejd_nomotion": "No motion: {system} {name}",
+    "plejd_nomotion": "No motion: {system} {name} (likely)",
     "alarm": "Changed by {name}",
 }
 

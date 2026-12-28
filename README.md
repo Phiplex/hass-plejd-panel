@@ -53,3 +53,7 @@ sensor in the same room. Home Assistant must have seen that motion. Sensors outs
 ## Motion labels (v0.6.1)
 "Motion: Plejd <sensor> (likely)" and "No motion: Plejd <sensor>". "Plejd" is the default system name; a source
 with a `system` value shows that instead. Older log rows get the new wording too.
+
+## Sensor links (v0.7.0)
+A Plejd motion sensor is matched to the lamps that list its mesh address in the site data's `outputGroups`, in any
+room. If no lamp lists it, the lamps in its room are used as before. "No motion" now also says "(likely)".
