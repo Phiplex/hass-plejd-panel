@@ -28,7 +28,7 @@ Lamps report back one by one, so a cause is credited for up to 15 s (lamps in th
 or 10 s (motion, same room). Such entries show the time of the cause.
 
 ## Scene check (v0.5.0)
-20 s after a Plejd scene or schedule, the Log compares each of its lamps (on/off only, not dim level) with the
+20 s after a Plejd scene or schedule, the Log compares each of its lamps (on/off; dim level too from v0.5.3) with the
 site data and adds a line "check: N of M as expected", naming the lamps that differ. It uses the state Home
 Assistant has, so it is not proof that each lamp sent a new report. Not checked: single presses and motion.
 
@@ -39,3 +39,8 @@ watch), because they are normally the lamps' real states arriving.
 ## Check time (v0.5.2)
 The check line is placed at the last on/off or level change among the checked lamps (the time the check ran if
 none changed), and names when the scene or schedule ran.
+
+## Dim level check (v0.5.3)
+A dimmable lamp that should be on must also be within 3 of 255 (about 1%) of the level stored in the scene. A lamp
+changed by someone, or still fading, 20 s after the command is listed as different. Lamps that can't be dimmed are
+checked for on/off only.

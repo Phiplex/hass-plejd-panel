@@ -42,6 +42,7 @@ MOTION_WINDOW = 10.0  # lamps in the motion sensor's room
 # hass-plejd shows a lamp as off as soon as it connects; the real state arrives afterwards.
 CONNECT_SETTLE = 60.0
 CHECK_DELAY = 20.0  # seconds after a scene or schedule before its lamps are compared with the site data
+LEVEL_TOLERANCE = 3  # how far (of 255) a lamp's level may be from the scene's and still count as expected
 # An event entity restores its last event after a restart or reconnect; older timestamps are not news.
 MAX_EVENT_AGE = timedelta(seconds=30)
 # Plejd's hidden scene for a schedule's night mode is named "<schedule> Nattläge".
@@ -204,35 +205,39 @@ class PlejdActivityLog:
         trigger["used"].add(entity_id)
         return {**trigger["source"], "_at": trigger["at"]}
 
-    def _scene_lamps(self, unique_id: str) -> dict[str, str | None] | None:
-        """The lamps in a Plejd scene and what each should be ("on"/"off"), from the site data. None if unknown."""
+    def _scene_lamps(self, unique_id: str) -> dict[str, tuple[str | None, int | None]] | None:
+        """The lamps in a Plejd scene and what each should be: ("on"/"off", level 0-255). None if unknown."""
         scene_id = unique_id.split(":")[0]
-        exact: dict[str, str] = {}
-        loose: dict[str, str] = {}
+        exact: dict[str, tuple[str, Any]] = {}
+        loose: dict[str, tuple[str, Any]] = {}
         try:
             for site in self.hass.data.get(HASS_PLEJD_DOMAIN, {}).values():
                 for step in site.manager.cloud._details_raw["sceneSteps"]:
                     if step.get("sceneId") != scene_id or step.get("dirtyRemoved"):
                         continue
-                    state = str(step.get("state", "")).lower()
+                    target = (str(step.get("state", "")).lower(), step.get("value"))
                     if step.get("output") is None:
-                        loose[f"{step['deviceId']}:O:"] = state
+                        loose[f"{step['deviceId']}:O:"] = target
                     else:
-                        exact[f"{step['deviceId']}:O:{step['output']}"] = state
+                        exact[f"{step['deviceId']}:O:{step['output']}"] = target
         except (AttributeError, KeyError, TypeError):
             return None  # not the data we expect (another hass-plejd version)
-        lamps: dict[str, str | None] = {}
+        lamps: dict[str, tuple[str | None, int | None]] = {}
         for e in er.async_get(self.hass).entities.values():
             if e.platform != HASS_PLEJD_DOMAIN or e.domain not in _TRACKED_DOMAINS:
                 continue
-            state = exact.get(e.unique_id)
-            if state is None:
-                state = next((v for k, v in loose.items() if e.unique_id.startswith(k)), None)
-            if state is not None:
-                lamps[e.entity_id] = state if state in ("on", "off") else None
+            target = exact.get(e.unique_id)
+            if target is None:
+                target = next((v for k, v in loose.items() if e.unique_id.startswith(k)), None)
+            if target is not None:
+                state, value = target
+                level = value if isinstance(value, int) and 0 < value <= 255 else None
+                lamps[e.entity_id] = (state if state in ("on", "off") else None, level)
         return lamps or None
 
-    def _start_check(self, source: dict[str, Any], reg: er.RegistryEntry, expected: dict[str, str]) -> None:
+    def _start_check(
+        self, source: dict[str, Any], reg: er.RegistryEntry, expected: dict[str, tuple[str, int | None]]
+    ) -> None:
         for older in self._checks:  # a newer command decides what these lamps should be
             for entity_id in expected:
                 older["expected"].pop(entity_id, None)
@@ -266,13 +271,18 @@ class PlejdActivityLog:
         if not (expected := check["expected"]):
             return
         wrong = []
-        for entity_id, want in expected.items():
+        for entity_id, (want, level) in expected.items():
             state = self.hass.states.get(entity_id)
-            if state is None or state.state != want:
+            # Lamps that can't be dimmed have no brightness, so only on/off is compared for them.
+            brightness = state.attributes.get("brightness") if state and want == "on" and level else None
+            off_level = brightness is not None and abs(brightness - level) > LEVEL_TOLERANCE
+            if state is None or state.state != want or off_level:
                 name = state.attributes.get("friendly_name", entity_id) if state else entity_id
                 room = self._room_of(entity_id)
-                got = state.state if state else "missing"
-                wrong.append(f"{name}{f' ({room})' if room else ''} is {got}, expected {want}")
+                got, should = state.state if state else "missing", want
+                if off_level and state.state == want:
+                    got, should = f"{_pct(state)}%", f"{round(level / 255 * 100)}%"
+                wrong.append(f"{name}{f' ({room})' if room else ''} is {got}, expected {should}")
         result = f"check: {len(expected) - len(wrong)} of {len(expected)} as expected"
         if wrong:
             result += f" - {'; '.join(wrong[:10])}" + (f" and {len(wrong) - 10} more" if len(wrong) > 10 else "")
@@ -303,7 +313,8 @@ class PlejdActivityLog:
         self._note_trigger(source, window=window, members=members, want=want)
         if lamps:
             # A schedule turning off switches its lamps off, whatever the scene stores.
-            if expected := {e: want or v for e, v in lamps.items() if want or v}:
+            expected = {e: (want or state, None if want else level) for e, (state, level) in lamps.items() if want or state}
+            if expected:
                 self._start_check(source, reg, expected)
 
     def _source(self, state, tracked_light: bool) -> dict[str, Any]:
