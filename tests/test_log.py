@@ -1,0 +1,226 @@
+import json, types
+from datetime import timedelta
+from homeassistant.core import Context
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+from custom_components.plejd_panel import activity, site
+
+def _scene(scene_id, title, kind):
+    return {"sceneId": scene_id, "title": title, "settings": json.dumps({"SceneType": kind})}
+
+
+# Made-up site data in the shape hass-plejd holds it.
+SITE = {
+    "scenes": [
+        _scene("fade", "Fade Test", "TimeEventScene"),
+        _scene("dusk", "Dusk", "AstroEventScene"),
+        _scene("alloff", "All Off", "TimeEventScene"),
+        _scene("mood", "Mood", "CreatedByUser"),
+    ],
+    "timeEvents": [{"sceneId": "fade", "fadeTime": 120}, {"sceneId": "alloff", "fadeTime": 0}],
+    "astroEvents": [{"sceneId": "dusk", "fadeTime": 300}],
+    "outputSettings": [],
+}
+SID = "fade"
+
+
+async def setup(hass, end_only=False, lamps=("golv",), dimmable=None):
+    reg = er.async_get(hass)
+    steps = [{"sceneId": SID, "deviceId": n, "output": 0, "state": "On", "value": 255} for n in lamps]
+    raw = {**SITE, "sceneSteps": steps}
+    hass.data["plejd"] = {"x": types.SimpleNamespace(manager=types.SimpleNamespace(cloud=types.SimpleNamespace(_details_raw=raw)))}
+    ids = {}
+    for n in lamps:
+        e = reg.async_get_or_create("light", "plejd", f"{n}:O:0", suggested_object_id=n)
+        ids[n] = e.entity_id
+        dim = dimmable is None or n in dimmable
+        attrs = {"supported_color_modes": ["brightness" if dim else "onoff"]}
+        hass.states.async_set(e.entity_id, "off", attrs)
+    on = reg.async_get_or_create("event", "plejd", f"{SID}:activated", suggested_object_id="act", original_name="Fade Test activated")
+    off = reg.async_get_or_create("event", "plejd", f"{SID}:deactivated", suggested_object_id="deact", original_name="Fade Test deactivated")
+    for e in (on, off):
+        hass.states.async_set(e.entity_id, "unknown")
+    entry = MockConfigEntry(domain="plejd_panel", data={}, options={"fade_end_only": end_only})
+    entry.add_to_hass(hass)
+    log = activity.PlejdActivityLog(hass, entry)
+    await log.async_load()
+    log.async_start()
+    return log, ids, on.entity_id, off.entity_id
+
+
+def lamp(hass, entity_id, pct, context=None):
+    attrs = {k: v for k, v in hass.states.get(entity_id).attributes.items() if k != "brightness"}
+    if pct is None:
+        hass.states.async_set(entity_id, "off", attrs, context=context)
+    else:
+        hass.states.async_set(entity_id, "on", {**attrs, "brightness": round(pct * 255 / 100)}, context=context)
+
+
+async def wait(hass, freezer, seconds):
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def fire(hass, event, kind):
+    hass.states.async_set(event, dt_util.utcnow().isoformat(), {"event_type": kind})
+    await hass.async_block_till_done()
+
+
+def rows(log):
+    return [(e["type"], e["state"], e.get("from"), e.get("to"), e.get("brightness"), e["source"]["kind"]) for e in log.entries]
+
+
+async def run(hass, freezer, log, ids, event, kind, steps):
+    await fire(hass, event, kind)
+    for after, name, pct in steps:
+        await wait(hass, freezer, after)
+        lamp(hass, ids[name], pct)
+        await hass.async_block_till_done()
+
+
+async def test_full_rows(hass, freezer):
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass)
+    await run(hass, freezer, log, ids, on, "activated", [(0, "golv", 1), (10, "golv", 8), (10, "golv", 30), (60, "golv", 70), (41, "golv", 100)])
+    assert not [e for e in log.entries if str(e["state"]).startswith("check")]
+    await wait(hass, freezer, 25)
+    assert all(e["source"]["name"] == "Fade Test (on)" for e in log.entries)
+    assert rows(log)[:2] == [("state", "on", None, None, 1, "plejd_schedule"), ("dim", "on", 1, 100, None, "plejd_schedule")]
+    assert log.entries[-1]["state"] == "check: 1 of 1 as expected", log.entries[-1]
+    log.entries.clear()
+    # off fade, as the user's lamp reports it
+    await run(hass, freezer, log, ids, off, "deactivated", [(2, "golv", 0), (119, "golv", None)])
+    await wait(hass, freezer, 25)
+    assert rows(log)[:2] == [("dim", "on", 100, 0, None, "plejd_schedule"), ("state", "off", None, None, None, "plejd_schedule")], rows(log)
+    assert log.entries[-1]["state"] == "check: 1 of 1 as expected"
+    await log.async_stop()
+
+
+async def test_end_only(hass, freezer):
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass, end_only=True, lamps=("golv", "tree"), dimmable={"golv"})
+    await fire(hass, on, "activated")
+    lamp(hass, ids["tree"], 100); lamp(hass, ids["golv"], 0); await hass.async_block_till_done()
+    await wait(hass, freezer, 60); lamp(hass, ids["golv"], 50); await hass.async_block_till_done()
+    await wait(hass, freezer, 60); lamp(hass, ids["golv"], 100); await hass.async_block_till_done()
+    assert [e["entity_id"] for e in log.entries] == [ids["tree"]]  # not dimmable: logged at once
+    await wait(hass, freezer, 25)
+    golv = [e for e in log.entries if e["entity_id"] == ids["golv"]]
+    assert [(e["state"], e["brightness"], e["source"]["kind"]) for e in golv] == [("on", 100, "plejd_schedule")]
+    assert any(e["state"] == "check: 2 of 2 as expected" for e in log.entries), rows(log)
+    log.entries.clear()
+    await run(hass, freezer, log, ids, off, "deactivated", [(2, "golv", 0), (0, "tree", None), (119, "golv", None)])
+    await wait(hass, freezer, 25)
+    golv = [e for e in log.entries if e["entity_id"] == ids["golv"]]
+    assert [(e["type"], e["state"], e["source"]["kind"]) for e in golv] == [("state", "off", "plejd_schedule")], rows(log)
+    await log.async_stop()
+
+
+async def test_interrupted(hass, freezer):
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass, lamps=("a", "b", "c", "d"))
+    await wait(hass, freezer, 70)  # past the start-up quiet period
+    await fire(hass, on, "activated")
+    for n in ids:
+        lamp(hass, ids[n], 1)
+    await wait(hass, freezer, 30)
+    for n in ids:
+        lamp(hass, ids[n], 30)
+    await hass.async_block_till_done()
+    # a: switched off outside HA; b: set from HA
+    lamp(hass, ids["a"], None)
+    ctx = Context(user_id="u1")
+    hass.bus.async_fire("call_service", {"domain": "light", "service": "turn_on"}, context=ctx)
+    await hass.async_block_till_done()
+    lamp(hass, ids["b"], 80, ctx)
+    # c: button press with a level going the wrong way
+    btn = er.async_get(hass).async_get_or_create("event", "plejd", "btn:B:0", suggested_object_id="btn")
+    hass.states.async_set(btn.entity_id, "unknown")
+    await fire(hass, btn.entity_id, "press")
+    lamp(hass, ids["c"], 10)
+    await wait(hass, freezer, 30)
+    # d keeps fading, although a button somewhere was pressed
+    await fire(hass, btn.entity_id, "press")
+    lamp(hass, ids["d"], 100)
+    await wait(hass, freezer, 90)
+    last = {e["entity_id"]: e for e in log.entries if not str(e["state"]).startswith("check")}
+    assert last[ids["a"]]["source"]["kind"] == "external" and last[ids["a"]]["state"] == "off"
+    assert last[ids["b"]]["source"]["kind"] == "user"
+    assert last[ids["c"]]["source"]["kind"] == "plejd_input"
+    assert last[ids["d"]]["source"]["kind"] == "plejd_schedule" and last[ids["d"]]["to"] == 100
+    assert log.entries[-1]["state"] == "check: 1 of 1 as expected", log.entries[-1]
+    await log.async_stop()
+
+
+async def test_schedules_from_site_data(hass, freezer):
+    log, *_ = await setup(hass)
+    assert site.schedule_of(hass, "fade") == (True, 120)
+    assert site.schedule_of(hass, "dusk") == (True, 300)
+    assert site.schedule_of(hass, "alloff") == (True, 0)
+    assert site.schedule_of(hass, "mood") == (False, 0)
+    await log.async_stop()
+
+
+async def test_options_flow(hass):
+    entry = MockConfigEntry(domain="plejd_panel", data={})
+    entry.add_to_hass(hass)
+    from custom_components.plejd_panel.config_flow import PlejdPanelConfigFlow
+    flow = PlejdPanelConfigFlow.async_get_options_flow(entry)
+    flow.hass, flow.handler = hass, entry.entry_id
+    form = await flow.async_step_init()
+    assert form["step_id"] == "init"
+    done = await flow.async_step_init({"fade_end_only": True})
+    assert done["data"] == {"fade_end_only": True}
+
+
+async def test_level_that_ends_where_it_began(hass, freezer):
+    """A lamp already on at the target: the level leaves it and comes back."""
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass)
+    lamp(hass, ids["golv"], 100)
+    await wait(hass, freezer, 100)
+    log.entries.clear()
+    await run(hass, freezer, log, ids, on, "activated", [(75, "golv", 40), (40, "golv", 100)])
+    await wait(hass, freezer, 60)
+    golv = [e for e in log.entries if e["entity_id"] == ids["golv"]]
+    assert [(e["type"], e["state"], e["brightness"], "from" in e, "to" in e) for e in golv] == [("state", "on", 100, False, False)], golv
+    await log.async_stop()
+
+
+async def test_second_report_after_on(hass, freezer):
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass)
+    await wait(hass, freezer, 70)
+    btn = er.async_get(hass).async_get_or_create("event", "plejd", "btn:B:0", suggested_object_id="btn")
+    hass.states.async_set(btn.entity_id, "unknown")
+    await fire(hass, btn.entity_id, "press")
+    lamp(hass, ids["golv"], 1)
+    await wait(hass, freezer, 2)
+    lamp(hass, ids["golv"], 80)
+    await hass.async_block_till_done()
+    assert [(e["type"], e["source"]["kind"]) for e in log.entries] == [("state", "plejd_input"), ("dim", "plejd_input")], rows(log)
+    await wait(hass, freezer, 20)
+    lamp(hass, ids["golv"], 30)
+    await hass.async_block_till_done()
+    assert log.entries[-1]["source"]["kind"] == "external"
+    await log.async_stop()
+
+
+async def test_end_only_keeps_fade_when_interrupted(hass, freezer):
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass, end_only=True)
+    await wait(hass, freezer, 70)
+    await run(hass, freezer, log, ids, on, "activated", [(1, "golv", 1), (30, "golv", 40), (10, "golv", None)])
+    assert [(e["state"], e.get("brightness"), e["source"]["kind"]) for e in log.entries] == [
+        ("on", 40, "plejd_schedule"), ("off", None, "external")], rows(log)
+    await log.async_stop()
+
+
+async def test_check_timer_and_reload(hass, freezer):
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass, end_only=True)
+    await run(hass, freezer, log, ids, on, "activated", [(1, "golv", 50)])
+    await log.async_stop()  # unloaded mid-fade: the end-only row is still written
+    assert [(e["state"], e["brightness"]) for e in log.entries] == [("on", 50)]

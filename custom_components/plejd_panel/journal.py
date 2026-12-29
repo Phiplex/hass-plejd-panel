@@ -65,9 +65,11 @@ class Journal:
         if self._can_save:
             await self._store.async_save({"entries": self.entries})
 
-    def add(self, entry: dict[str, Any]) -> None:
+    def add(self, entry: dict[str, Any], *, history: bool = False) -> None:
+        """`history` marks a row about something already over, which a late trigger must not claim."""
         self.entries.append(entry)
-        self.recent.append((time.monotonic(), entry))
+        if not history:
+            self.recent.append((time.monotonic(), entry))
         self.prune()
         self.save()
 

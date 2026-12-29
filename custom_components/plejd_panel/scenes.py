@@ -136,7 +136,7 @@ class Scenes:
         if press := self._causes.take_press():
             source = {**source, "name": f"{source['name']}, {press['name']}"}
         for entity_id in members or ():  # a newer command ends an older fade
-            self._fades.pop(entity_id, None)
+            self._end_fade(entity_id, self.hass.states.get(entity_id), cut_short=True)
         window = SCENE_WINDOW if members else UNKNOWN_SCENE_WINDOW
         self._causes.note_report(source, window=window, members=members, want=want)
         if not lamps:
@@ -188,7 +188,7 @@ class Scenes:
             return False
         if self._causes.interrupts_fade(fade.since, fade.want, fade.target, old, new):
             # Something else took over this lamp: leave it out of the schedule's check.
-            del self._fades[entity_id]
+            self._end_fade(entity_id, old, cut_short=True)  # as the fade left it
             fade.check.expected.pop(entity_id, None)
             return False
         self._fade_step(fade, reg, old, new)
@@ -228,16 +228,32 @@ class Scenes:
     # ---- the end ------------------------------------------------------------------------------
 
     def _end_fades(self, check: Check) -> None:
-        """The check's fades are over. When only end results are wanted, this is where their rows are written."""
         for entity_id in [e for e, f in self._fades.items() if f.check is check]:
-            fade = self._fades.pop(entity_id)
-            if not self._end_only or fade.last is None:
-                continue
-            state = self.hass.states.get(entity_id)
-            reg = plejd_entry(self.hass, entity_id)
-            if state is None or reg is None or state.state in IGNORED_STATES:
-                continue
-            self._journal.add(self._fade_row(reg, state, fade.last, check.source))
+            self._end_fade(entity_id, self.hass.states.get(entity_id))
+
+    def _end_fade(self, entity_id: str, state: State | None, *, cut_short: bool = False) -> None:
+        """The lamp's fade is over, however it ended. `state` is the lamp as the fade left it.
+
+        When only end results are wanted, this is where the fade's row is written."""
+        fade = self._fades.pop(entity_id, None)
+        if fade is None or fade.last is None:
+            return
+        if not self._end_only:
+            self._tidy(fade.row)
+            return
+        reg = plejd_entry(self.hass, entity_id)
+        if state is None or reg is None or state.state in IGNORED_STATES:
+            return
+        self._journal.add(self._fade_row(reg, state, fade.last, fade.check.source), history=cut_short)
+
+    def _tidy(self, row: dict[str, Any] | None) -> None:
+        """"dimmed 90% -> 90%" says nothing: a fade that ends where its dim row began shows the level instead."""
+        if row is None or row["from"] != row["to"]:
+            return
+        del row["from"]
+        row["type"], row["brightness"] = "state", row.pop("to")
+        row["t"] = row.pop("t_end", row["t"])
+        self._journal.save()
 
     @callback
     def _finish(self, check: Check) -> None:

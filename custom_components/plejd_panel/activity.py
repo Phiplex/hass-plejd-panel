@@ -24,6 +24,7 @@ from .causes import Causes, Motion
 from .const import (
     CAUSE_WINDOW,
     CONNECT_SETTLE,
+    DIM_SETTLE,
     IGNORED_STATES,
     LAMP_DOMAINS,
     MAX_EVENT_AGE,
@@ -49,6 +50,7 @@ class PlejdActivityLog:
         self._unsubs: list = []
         self._started = 0.0
         self._online: dict[str, float] = {}  # lamps that recently (re)connected: entity_id -> when
+        self._switched_on: dict[str, tuple[float, dict[str, Any]]] = {}  # entity_id -> when, its "on" row
 
     @property
     def entries(self) -> list[dict[str, Any]]:
@@ -106,6 +108,8 @@ class PlejdActivityLog:
             reg = plejd_entry(self.hass, new.entity_id)
             if reg is None or reg.entity_category is not None:
                 return  # not a hass-plejd light/switch, or one of its diagnostic switches
+            if old.state != new.state:
+                self._switched_on.pop(new.entity_id, None)
             if self.scenes.take_fade_change(reg, old, new):
                 return
         if old.state != new.state:
@@ -127,6 +131,8 @@ class PlejdActivityLog:
         if reg is not None and (pct := percent(new)) is not None:
             row["brightness"] = pct
         self.journal.add(row)
+        if new.state == "on":
+            self._switched_on[new.entity_id] = (time.monotonic(), row)
         self.watch.check(row)
 
     def _log_dim(self, old: State, new: State, reg: er.RegistryEntry) -> None:
@@ -138,12 +144,21 @@ class PlejdActivityLog:
             return
         source = self.causes.explain(new, reg)
         source.pop("_at", None)
+        if source["kind"] == "external":
+            source = self._cause_of_switch_on(new.entity_id) or source
         if self._still_connecting(new.entity_id, source):
             return
         row = dim_row(new, before, after, source)
         if room := room_name(self.hass, reg):
             row["room"] = room
         self.journal.open_dim(row)
+
+    def _cause_of_switch_on(self, entity_id: str) -> dict[str, Any] | None:
+        """A level reported right after the lamp went on (soft start) belongs to what turned it on."""
+        when, row = self._switched_on.get(entity_id, (0.0, None))
+        if row and time.monotonic() - when <= DIM_SETTLE and row["source"]["kind"] != "external":
+            return dict(row["source"])
+        return None
 
     def _still_connecting(self, entity_id: str, source: dict[str, Any]) -> bool:
         """An unexplained change just after start-up or reconnect is the real state arriving, not a switching."""

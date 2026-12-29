@@ -24931,7 +24931,7 @@ function Au({ hass: e }) {
 		on: !1,
 		from: "23:00",
 		to: "06:00"
-	}), [, C] = (0, l.useState)(0);
+	}), [plejdTick, C] = (0, l.useState)(0);
 	(0, l.useEffect)(() => {
 		let e = window.setInterval(() => C((e) => e + 1), 6e4);
 		return () => clearInterval(e);
@@ -24953,7 +24953,7 @@ function Au({ hass: e }) {
 		return i(), () => {
 			t = !0, clearTimeout(n);
 		};
-	}, [w, E]);
+	}, [w, E, plejdTick]);
 	let D = t.lang === "nb" ? "nb-NO" : t.lang, O = e.locale?.time_format, k = O === "24" ? { hourCycle: "h23" } : O === "12" ? { hourCycle: "h12" } : {}, A = (e) => {
 		let n = Q({
 			user: t.src_user,

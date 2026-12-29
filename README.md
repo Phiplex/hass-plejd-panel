@@ -1,67 +1,41 @@
 # Plejd Dashboard for hass-plejd
 
-The Devices and Log tabs of the sidebar dashboard from [8408323/ha-plejd](https://github.com/8408323/ha-plejd) (MIT, see LICENSE.ha-plejd),
-running on top of [thomasloven/hass-plejd](https://github.com/thomasloven/hass-plejd).
-hass-plejd keeps doing all Plejd communication; this integration (`plejd_panel`) only adds the panel.
+The Devices and Log tabs of the sidebar dashboard from [8408323/ha-plejd](https://github.com/8408323/ha-plejd)
+(MIT, see LICENSE.ha-plejd), running on top of [thomasloven/hass-plejd](https://github.com/thomasloven/hass-plejd).
+hass-plejd does all Plejd communication; this integration (`plejd_panel`) adds the panel and the Log.
 
-- Rooms = Home Assistant areas that contain hass-plejd lights (hass-plejd creates them from your Plejd rooms).
-- Renaming lights/rooms in the panel changes Home Assistant only, never the Plejd app/cloud.
-- Not included: Automations, Log and Settings tabs, Add device, holiday mode, room-group lights.
+Install: HACS custom repository, or copy `custom_components/plejd_panel` to `<config>/custom_components/`.
+Restart, add the "Plejd Dashboard" integration. See GUIDE.md.
 
-Install: copy `custom_components/plejd_panel` to `<config>/custom_components/`, restart, add the "Plejd Dashboard" integration.
-Update the panel from upstream: `scripts/update.sh vX.Y.Z` (needs git, node 22), then commit.
+## Devices tab
+Rooms are the Home Assistant areas that contain hass-plejd lights. Control lights, pick lamp symbols, order and size
+the room cards, rename. Renaming changes Home Assistant only, never the Plejd app.
 
-## Log tab (v0.2.0)
-Activity log built only from Home Assistant state changes of hass-plejd lights/switches (30 days, 50 000 entries, own Store).
-Sources: a person (HA user), automation, script, or - for changes from outside HA - "Switch or remote (likely)" /
-"Plejd scene (likely)" / "Plejd motion sensor (likely)" when hass-plejd's event/motion entity fired within 3 s before,
-otherwise "Outside Home Assistant". Plejd schedules and app-vs-wall-switch cannot be told apart (hass-plejd has no mesh
-knowledge). Night watch alerts work as in ha-plejd.
+## Log tab
+Every on/off and dim of a Plejd light or switch (and alarm panels), kept 30 days (at most 50 000 rows), with where
+it came from:
 
-## Schedules (v0.4.0)
-The Log names the cause as "Plejd schedule: <name> (on / off / night mode start / night mode end)".
-"off" needs the [plejd_schedule_off](https://github.com/Phiplex/hass-plejd-schedule-off) add-on. A schedule is
-recognised as one once it has turned off at least once. Night mode is recognised by Plejd's "<schedule> Nattläge" scene.
+| Source | How it is known |
+| --- | --- |
+| A person, automation, script | Home Assistant's own record |
+| Switch or remote (likely) | A button press within 3 s |
+| Plejd scene / schedule (on, off, night mode start, night mode end) | The scene event and the site data |
+| Motion / No motion (likely) | A Plejd motion sensor, and the lamp's timer in the site data |
+| A trigger from outside Plejd | The `plejd_panel.trigger` action |
+| Outside Home Assistant | Nothing above fits (Plejd app, a lamp's own switch) |
 
-## Timing (v0.4.1)
-Lamps report back one by one, so a cause is credited for up to 15 s (lamps in the scene), 12 s (scene lamps unknown)
-or 10 s (motion, same room). Such entries show the time of the cause.
+- **Scene check:** 20 s after a scene or schedule (plus its fade time) a row says "check: N of M as expected" and
+  names lamps that differ, in on/off and dim level.
+- **Fade time (dimtid):** dimmable lamps get their on/off row and one dim row. Configure > "Schedule fade: log only
+  the end result" gives one row per lamp instead.
+- **Night watch:** notifications for lights going on (and alarm changes) inside a time window.
+- "Off" from a schedule needs [plejd_schedule_off](https://github.com/Phiplex/hass-plejd-schedule-off).
+- For 60 s after start-up or a lamp reconnecting, unexplained changes are not logged.
+- Site data is read when hass-plejd starts: reload it after changes in the Plejd app.
 
-## Scene check (v0.5.0)
-20 s after a Plejd scene or schedule, the Log compares each of its lamps (on/off; dim level too from v0.5.3) with the
-site data and adds a line "check: N of M as expected", naming the lamps that differ. It uses the state Home
-Assistant has, so it is not proof that each lamp sent a new report. Not checked: single presses and motion.
-
-## Restarts (v0.5.1)
-For 60 s after start-up or a lamp reconnecting, changes with no known cause are not logged (or alerted by Night
-watch), because they are normally the lamps' real states arriving.
-
-## Check time (v0.5.2)
-The check line is placed at the last on/off or level change among the checked lamps (the time the check ran if
-none changed), and names when the scene or schedule ran.
-
-## Dim level check (v0.5.3)
-A dimmable lamp that should be on must also be within 3 of 255 (about 1%) of the level stored in the scene. A lamp
-changed by someone, or still fading, 20 s after the command is listed as different. Lamps that can't be dimmed are
-checked for on/off only.
-
-## No-motion timers (v0.6.0)
-A dim or off with no other known cause is labelled "No motion: <sensor>" when it fits the lamp's Plejd timer
-(delay, dimmed warning time and level, from the site data), counted from the last motion seen by a Plejd motion
-sensor in the same room. Home Assistant must have seen that motion. Sensors outside Plejd are not covered.
-
-## Motion labels (v0.6.1)
-"Motion: Plejd <sensor> (likely)" and "No motion: Plejd <sensor>". "Plejd" is the default system name; a source
-with a `system` value shows that instead. Older log rows get the new wording too.
-
-## Sensor links (v0.7.0)
-A Plejd motion sensor is matched to the lamps that list its mesh address in the site data's `outputGroups`, in any
-room. If no lamp lists it, the lamps in its room are used as before. "No motion" now also says "(likely)".
-
-## Triggers from outside Plejd (v0.8.0)
-The action `plejd_panel.trigger` tells the Log what set off a change, for anything that isn't a Plejd button, motion
-sensor or scene: a sensor in another system (HomeKit), or any sensor used by a Home Assistant automation. It
-switches nothing.
+## Action `plejd_panel.trigger`
+Tells the Log what set off a change, for anything that isn't a Plejd button, motion sensor or scene. It switches
+nothing.
 
 ```yaml
 - action: plejd_panel.trigger
@@ -76,22 +50,31 @@ switches nothing.
     # state: "off"          # only explain changes to off (motion means "on")
 ```
 
-- The call and the lamp's report may arrive in either order, up to 10 s apart (15 s with a scene).
-- A change with no known cause gets the trigger as its cause. An automation, script, scene or schedule keeps its
-  name and gets the trigger added. Button presses, Plejd sensors and people are left alone.
-- A lamp that doesn't change gets no row. Call the action on every detection anyway: a later dim or off that fits
-  the lamp's Plejd motion timer, counted from the last call, is labelled with the trigger. This assumes that each
-  detection restarts the timer.
-- A night watch alert already sent for a change is not corrected.
+The call and the lamp's report may arrive in either order, up to 10 s apart (15 s with a scene).
 
-## Schedule fade time (v0.9.0)
-- A schedule is named "Plejd schedule" from its first run, read from the site data.
-- With a fade time (dimtid), the check runs when the fade time plus 20 s has passed, both at on and at off.
-- Each dimmable lamp gets its on/off row and one dim row, updated during the fade.
-- Settings > Devices & services > Plejd Dashboard > Configure > "Schedule fade: log only the end result" gives one
-  row per lamp instead, written when the fade time is over. Night watch still alerts when the lamp goes on.
-- A lamp leaves the fade, and the check, when Home Assistant, a motion sensor or `plejd_panel.trigger` changes it,
-  when it is switched against the fade, or when a button press comes with an on/off change or a level moving away
-  from the target. A change in the same direction as the fade, from the Plejd app for example, can't be told apart from the fade.
-- A Home Assistant restart during a fade loses that fade's check.
-- Site data is read when hass-plejd starts: reload it after changing a schedule in the Plejd app.
+## Code
+| File | Contents |
+| --- | --- |
+| `activity.py` | Listens to Home Assistant and turns changes into rows |
+| `causes.py` | Why a lamp changed |
+| `scenes.py` | Scene and schedule names, check, fade |
+| `journal.py` | Rows: building, dim merging, storage |
+| `site.py` | The only reader of hass-plejd's site data |
+| `nightwatch.py` | Alerts |
+| `api.py` | The action and websocket commands |
+| `lamps.py`, `const.py` | Helpers, timing values |
+| `room_ws.py`, `panel.py` | Devices tab, sidebar entry |
+
+`www/panel.js` is a built bundle; its source is not in this repository.
+
+Tests: `pip install -r requirements_test.txt && pytest`
+
+## Versions
+- **1.0.0** Code restructured into small modules. A fade that ends at the level its dim row began shows that level.
+  A level reported right after switch-on keeps the switch-on's source. End-only mode keeps the fade's result when
+  something cuts the fade short. The Log tab refreshes every minute.
+- **0.9.0** Schedule fade time; schedules named from the site data.
+- **0.8.0** `plejd_panel.trigger`.
+- **0.6.0–0.7.0** No-motion timers; sensors matched to their lamps.
+- **0.4.0–0.5.3** Schedule names, scene check, quiet period after restarts.
+- **0.2.0** Log tab.
