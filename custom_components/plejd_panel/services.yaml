@@ -13,3 +13,51 @@ update_room:
       required: true
       selector:
         text:
+trigger:
+  name: Note a trigger in the Log
+  description: >-
+    Tell the Plejd Log what set off a change of lights, when the trigger is not a Plejd one. It only records the
+    cause and switches nothing.
+  fields:
+    name:
+      required: true
+      example: Motion Hall
+      selector:
+        text:
+    system:
+      example: Eve
+      selector:
+        text:
+    kind:
+      default: other
+      selector:
+        select:
+          options: [motion, light_level, wind, other]
+    lights:
+      description: The lights that the trigger controls. Give this, a scene, or both.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: plejd
+              domain: light
+            - integration: plejd
+              domain: switch
+    scene:
+      description: A Plejd scene that the trigger activates.
+      selector:
+        entity:
+          filter:
+            - integration: plejd
+              domain: scene
+            - integration: plejd
+              domain: event
+    value:
+      example: "12 lx"
+      selector:
+        text:
+    state:
+      description: Only explain lights turning on, or only off. Motion means on if left empty.
+      selector:
+        select:
+          options: ["on", "off"]

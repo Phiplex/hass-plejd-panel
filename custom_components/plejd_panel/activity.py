@@ -3,7 +3,8 @@
 Logs on/off and dimming of hass-plejd lights and switches (and alarm panels), with where each change came
 from. Home Assistant's context says when it came from a person, automation or script. For changes from outside
 Home Assistant the source is guessed from what Plejd reported just before: a wall-panel button press, a motion
-sensor or a scene activation (all "likely"); otherwise it is "outside Home Assistant". Kept in its own Store so
+sensor or a scene activation (all "likely"); otherwise it is "outside Home Assistant". The plejd_panel.trigger
+action lets anything else (another system, another sensor) say that it set a change off. Kept in its own Store so
 the log survives restarts and recorder purges.
 """
 
@@ -11,14 +12,16 @@ from __future__ import annotations
 
 import logging
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
@@ -39,6 +42,12 @@ TRIGGER_WINDOW = 3.0
 SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
 UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
 MOTION_WINDOW = 10.0  # lamps in the motion sensor's room
+# How far a plejd_panel.trigger call and a lamp's report may be apart, in either order. A system outside Home
+# Assistant (HomeKit) switches the lamp and tells us by separate routes, so either one can arrive first.
+CAUSE_WINDOW = 10.0
+TRIGGER_KINDS = ("motion", "light_level", "wind", "other")
+# Causes that a trigger is added to rather than replacing: what did the switching, when something else set it off.
+_CAUSE_JOINS = ("automation", "script", "plejd_scene", "plejd_schedule")
 # pyplejd keeps a motion sensor "on" this long after its last motion report.
 MOTION_COOLDOWN = timedelta(seconds=75)
 NO_MOTION_TOLERANCE = 15.0  # how far (seconds) a change may be from a lamp's no-motion timer and still match it
@@ -90,8 +99,11 @@ class PlejdActivityLog:
         self._unsubs: list = []
         self._started = 0.0
         self._online: dict[str, float] = {}  # lamps that recently (re)connected: entity_id -> when
-        # sensor entity_id -> (last motion, or None while it still sees motion; name; linked lamps; room)
-        self._motion: dict[str, tuple[datetime | None, str, set[str] | None, str | None]] = {}
+        # Plejd sensor or trigger -> (last motion or trigger, or None while a sensor still sees motion;
+        # the cause to give a timer's dim or off; linked lamps; room)
+        self._motion: dict[Any, tuple[datetime | None, dict[str, Any], set[str] | None, str | None]] = {}
+        self._causes: list[dict[str, Any]] = []  # recent plejd_panel.trigger calls
+        self._rows: deque[tuple[float, dict[str, Any]]] = deque(maxlen=500)  # newest rows, for late triggers
         self._checks: list[dict[str, Any]] = []  # scenes and schedules waiting to be verified
 
     async def async_load(self) -> None:
@@ -250,19 +262,19 @@ class PlejdActivityLog:
         return timers
 
     def _no_motion(self, source: dict[str, Any], state, reg: er.RegistryEntry) -> dict[str, Any]:
-        """Credit an otherwise unexplained off or dim to a Plejd no-motion timer, if its timing fits."""
+        """Credit an otherwise unexplained off or dim to a lamp's Plejd motion timer, if its timing fits."""
         if source["kind"] != "external":
             return source
         room = self._room_name(reg)
-        # Sensors linked to this lamp; one with no known link counts for the lamps in its room.
+        # Sensors and triggers linked to this lamp; a sensor with no known link counts for the lamps in its room.
         seen = [
-            (when, name)
-            for when, name, lamps, sensor_room in self._motion.values()
+            (when, cause)
+            for when, cause, lamps, sensor_room in self._motion.values()
             if (reg.entity_id in lamps if lamps is not None else room is not None and sensor_room == room)
         ]
         if not seen or any(when is None for when, _ in seen):
             return source
-        last = max(seen)
+        last = max(seen, key=lambda item: item[0])
         elapsed = (state.last_updated - last[0]).total_seconds()
         brightness = state.attributes.get("brightness")
         for timeout, warning, level in self._timers(reg.unique_id):
@@ -273,7 +285,7 @@ class PlejdActivityLog:
             else:
                 continue
             if abs(elapsed - due) <= NO_MOTION_TOLERANCE:
-                return {"kind": "plejd_nomotion", "name": last[1]}
+                return dict(last[1])
         return source
 
     def _scene_lamps(self, unique_id: str) -> dict[str, tuple[str | None, int | None]] | None:
@@ -406,6 +418,83 @@ class PlejdActivityLog:
             return self._claim(trigger, state.entity_id)
         return {"kind": "external"}
 
+    # ---- plejd_panel.trigger -------------------------------------------------------------------
+
+    @callback
+    def async_trigger(self, data: dict[str, Any]) -> None:
+        """Note that something outside Plejd set off a change of these lamps. Switches nothing."""
+        lamps: set[str] = set()
+        for entity_id in data.get("lights", []):
+            reg = self._plejd_entry(entity_id)
+            if reg is None or reg.domain not in _TRACKED_DOMAINS:
+                _LOGGER.warning("plejd_panel.trigger: %s is not a hass-plejd light or switch", entity_id)
+                continue
+            lamps.add(entity_id)
+        if scene := data.get("scene"):
+            reg = self._plejd_entry(scene)
+            found = self._scene_lamps(reg.unique_id) if reg and reg.domain in ("scene", "event") else None
+            if not found:
+                raise ServiceValidationError(f"Could not find the lamps of the Plejd scene {scene}")
+            lamps.update(found)
+        if not lamps:
+            raise ServiceValidationError("Give at least one hass-plejd light in 'lights', or a Plejd 'scene'")
+
+        cause = {"kind": f"trigger_{data['kind']}", "name": data["name"]}
+        for key in ("system", "value"):
+            if data.get(key):
+                cause[key] = data[key]
+        # Motion only turns lamps on. Other sensors may do either, unless the call says which.
+        want = data.get("state") or ("on" if data["kind"] == "motion" else None)
+        window = SCENE_WINDOW if scene else CAUSE_WINDOW
+        now = time.monotonic()
+        self._causes = [c for c in self._causes if now - c["time"] <= c["window"]][-20:]
+        self._causes.append(
+            {"time": now, "cause": cause, "members": lamps, "want": want, "window": window, "used": self._add_late(cause, lamps, want, now)}
+        )
+        if want != "off":
+            # Called on every detection, so this is the time the lamp's Plejd timer counts from.
+            timer = "trigger_nomotion" if data["kind"] == "motion" else "trigger_timer"
+            key = ("trigger", cause.get("system"), cause["name"], frozenset(lamps))
+            self._motion[key] = (dt_util.utcnow(), {**cause, "kind": timer}, lamps, None)
+
+    def _add_late(self, cause: dict[str, Any], lamps: set[str], want: str | None, now: float) -> set[str]:
+        """Give the cause to rows written just before the call. Returns the lamps that got it."""
+        done: set[str] = set()
+        seen: set[str] = set()
+        for when, entry in reversed(self._rows):
+            if now - when > CAUSE_WINDOW:
+                break
+            entity_id = entry["entity_id"]
+            # Only the newest change of each lamp: an older one had another cause.
+            if entity_id not in lamps or entity_id in seen or str(entry["state"]).startswith("check:"):
+                continue
+            seen.add(entity_id)
+            if want and entry["state"] != want:
+                continue
+            source = _joined(entry["source"], cause)
+            if source is not None:
+                entry["source"] = source
+                done.add(entity_id)
+        if done:
+            self._save()
+        return done
+
+    def _with_cause(self, source: dict[str, Any], state) -> dict[str, Any]:
+        """Add a recent trigger to the cause of this change."""
+        now = time.monotonic()
+        entity_id = state.entity_id
+        for c in reversed(self._causes):
+            if now - c["time"] > c["window"] or entity_id not in c["members"] or entity_id in c["used"]:
+                continue
+            if c["want"] and state.state != c["want"]:
+                continue
+            joined = _joined(source, c["cause"])
+            if joined is None:
+                break  # a button, a Plejd sensor or a person explains it
+            c["used"].add(entity_id)
+            return joined
+        return source
+
     # ---- state changes -------------------------------------------------------------------------
 
     def _plejd_entry(self, entity_id: str) -> er.RegistryEntry | None:
@@ -450,7 +539,7 @@ class PlejdActivityLog:
             "source": self._source(new, reg is not None),
         }
         if reg is not None:
-            entry["source"] = self._no_motion(entry["source"], new, reg)
+            entry["source"] = self._no_motion(self._with_cause(entry["source"], new), new, reg)
         if self._still_connecting(entity_id, entry["source"]):
             return
         if at := entry["source"].pop("_at", None):
@@ -495,10 +584,11 @@ class PlejdActivityLog:
             return
         elif old.state == "on" and new.state == "off":
             lamps, room = self._sensor_lamps(reg.unique_id), self._room_of(new.entity_id)
-            self._motion[new.entity_id] = (new.last_changed - MOTION_COOLDOWN, name, lamps, room)
+            off = {"kind": "plejd_nomotion", "name": name}
+            self._motion[new.entity_id] = (new.last_changed - MOTION_COOLDOWN, off, lamps, room)
         elif new.state == "on":
             lamps, room = self._sensor_lamps(reg.unique_id), self._room_of(new.entity_id)
-            self._motion[new.entity_id] = (None, name, lamps, room)
+            self._motion[new.entity_id] = (None, {"kind": "plejd_nomotion", "name": name}, lamps, room)
             source = {"kind": "plejd_motion", "name": name}
             if lamps is not None:
                 self._note_trigger(source, window=MOTION_WINDOW, want="on", members=lamps)
@@ -545,7 +635,7 @@ class PlejdActivityLog:
             "state": "on",
             "from": before,
             "to": after,
-            "source": self._no_motion(self._source(new, True), new, reg),
+            "source": self._no_motion(self._with_cause(self._source(new, True), new), new, reg),
         }
         entry["source"].pop("_at", None)
         if self._still_connecting(new.entity_id, entry["source"]):
@@ -571,6 +661,7 @@ class PlejdActivityLog:
 
     def _add(self, entry: dict[str, Any]) -> None:
         self.entries.append(entry)
+        self._rows.append((time.monotonic(), entry))
         self.prune()
         self._save()
 
@@ -651,15 +742,57 @@ _SOURCE_TEXT = {
     "plejd_schedule": "Plejd schedule: {name}",
     "plejd_motion": "Motion: {system} {name} (likely)",
     "plejd_nomotion": "No motion: {system} {name} (likely)",
+    "trigger_motion": "Motion: {system} {name} (likely)",
+    "trigger_light_level": "Light level: {system} {name} (likely)",
+    "trigger_wind": "Wind: {system} {name} (likely)",
+    "trigger_other": "Trigger: {system} {name} (likely)",
+    "trigger_nomotion": "No motion: {system} {name} (likely)",
+    "trigger_timer": "Plejd timer after {system} {name} (likely)",
     "alarm": "Changed by {name}",
 }
 
 
+def _joined(source: dict[str, Any], cause: dict[str, Any]) -> dict[str, Any] | None:
+    """The source of a row once a trigger is known; None if the trigger does not explain it."""
+    if source.get("kind") == "external":
+        return dict(cause)
+    if source.get("kind") in _CAUSE_JOINS and "cause" not in source:
+        return {**source, "cause": dict(cause)}
+    return None
+
+
 def describe_source(source: dict[str, Any]) -> str:
     """A source as plain English (notifications; the dashboard has its own translations)."""
-    return _SOURCE_TEXT.get(source.get("kind", ""), "Outside Home Assistant").format(
-        name=source.get("name", ""), system=source.get("system", "Plejd")
-    )
+    kind = source.get("kind", "")
+    system = source.get("system", "" if kind.startswith("trigger_") else "Plejd")
+    name = source.get("name", "")
+    if kind.startswith("trigger_"):
+        name, system = " ".join(part for part in (system, name) if part), ""
+        if source.get("value"):
+            name = f"{name}, {source['value']}"
+    text = _SOURCE_TEXT.get(kind, "Outside Home Assistant").format(name=name, system=system).replace("  ", " ")
+    return f"{text} · {describe_source(source['cause'])}" if source.get("cause") else text
+
+
+# ---- action -------------------------------------------------------------------------------------
+
+
+def _on_off(value: Any) -> Any:
+    """YAML reads a bare on/off as true/false."""
+    return ("on" if value else "off") if isinstance(value, bool) else value
+
+
+TRIGGER_SCHEMA = vol.Schema(
+    {
+        vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=100)),
+        vol.Optional("system"): vol.All(cv.string, vol.Length(max=50)),
+        vol.Optional("kind", default="other"): vol.In(TRIGGER_KINDS),
+        vol.Optional("value"): vol.All(cv.string, vol.Length(max=50)),
+        vol.Optional("lights"): cv.entity_ids,
+        vol.Optional("scene"): cv.entity_id,
+        vol.Optional("state"): vol.All(_on_off, vol.In(("on", "off"))),
+    }
+)
 
 
 # ---- websocket API --------------------------------------------------------------------------------
@@ -764,6 +897,14 @@ async def ws_alerts_set(hass: HomeAssistant, connection, msg) -> None:
 
 
 def async_register(hass: HomeAssistant) -> None:
+    @callback
+    def trigger(call: ServiceCall) -> None:
+        log: PlejdActivityLog | None = hass.data.get(DATA_ACTIVITY)
+        if log is None:
+            raise ServiceValidationError("Plejd dashboard is not loaded")
+        log.async_trigger(dict(call.data))
+
+    hass.services.async_register(DOMAIN, "trigger", trigger, schema=TRIGGER_SCHEMA)
     websocket_api.async_register_command(hass, ws_list)
     websocket_api.async_register_command(hass, ws_alerts_get)
     websocket_api.async_register_command(hass, ws_alerts_set)

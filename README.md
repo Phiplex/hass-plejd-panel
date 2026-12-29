@@ -57,3 +57,29 @@ with a `system` value shows that instead. Older log rows get the new wording too
 ## Sensor links (v0.7.0)
 A Plejd motion sensor is matched to the lamps that list its mesh address in the site data's `outputGroups`, in any
 room. If no lamp lists it, the lamps in its room are used as before. "No motion" now also says "(likely)".
+
+## Triggers from outside Plejd (v0.8.0)
+The action `plejd_panel.trigger` tells the Log what set off a change, for anything that isn't a Plejd button, motion
+sensor or scene: a sensor in another system (HomeKit), or any sensor used by a Home Assistant automation. It
+switches nothing.
+
+```yaml
+- action: plejd_panel.trigger
+  continue_on_error: true   # a mistake here must not stop the rest of the automation
+  data:
+    name: Motion Hall       # required
+    system: Eve
+    kind: motion            # motion, light_level, wind or other (default)
+    lights:                 # hass-plejd lights/switches, and/or scene: a Plejd scene entity
+      - light.example
+    # value: "12 lx"
+    # state: "off"          # only explain changes to off (motion means "on")
+```
+
+- The call and the lamp's report may arrive in either order, up to 10 s apart (15 s with a scene).
+- A change with no known cause gets the trigger as its cause. An automation, script, scene or schedule keeps its
+  name and gets the trigger added. Button presses, Plejd sensors and people are left alone.
+- A lamp that doesn't change gets no row. Call the action on every detection anyway: a later dim or off that fits
+  the lamp's Plejd motion timer, counted from the last call, is labelled with the trigger. This assumes that each
+  detection restarts the timer.
+- A night watch alert already sent for a change is not corrected.

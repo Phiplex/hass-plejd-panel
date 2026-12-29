@@ -9117,6 +9117,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd scene: {name}",
 		src_plejd_schedule: "Plejd schedule: {name}",
 		src_plejd_motion: "Motion: {name} (likely)",
+		src_trigger_light: "Light level: {name} (likely)",
+		src_trigger_wind: "Wind: {name} (likely)",
+		src_trigger_other: "Trigger: {name} (likely)",
+		src_trigger_timer: "Plejd timer after {name} (likely)",
+		srcgrp_trigger: "Other sensor or trigger",
 		src_plejd_nomotion: "No motion: {name} (likely)",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automation or script",
@@ -9484,6 +9489,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-scen: {name}",
 		src_plejd_schedule: "Plejd-schema: {name}",
 		src_plejd_motion: "Rörelse: {name} (troligen)",
+		src_trigger_light: "Ljusnivå: {name} (troligen)",
+		src_trigger_wind: "Vind: {name} (troligen)",
+		src_trigger_other: "Utlösare: {name} (troligen)",
+		src_trigger_timer: "Plejd-timer efter {name} (troligen)",
+		srcgrp_trigger: "Annan sensor eller utlösare",
 		src_plejd_nomotion: "Ingen rörelse: {name} (troligen)",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automation eller skript",
@@ -9851,6 +9861,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-scene: {name}",
 		src_plejd_schedule: "Plejd-tidsplan: {name}",
 		src_plejd_motion: "Bevegelse: {name} (sannsynligvis)",
+		src_trigger_light: "Lysnivå: {name} (sannsynligvis)",
+		src_trigger_wind: "Vind: {name} (sannsynligvis)",
+		src_trigger_other: "Utløser: {name} (sannsynligvis)",
+		src_trigger_timer: "Plejd-timer etter {name} (sannsynligvis)",
+		srcgrp_trigger: "Annen sensor eller utløser",
 		src_plejd_nomotion: "Ingen bevegelse: {name} (sannsynligvis)",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automasjon eller skript",
@@ -10218,6 +10233,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-scene: {name}",
 		src_plejd_schedule: "Plejd-tidsplan: {name}",
 		src_plejd_motion: "Bevægelse: {name} (sandsynligvis)",
+		src_trigger_light: "Lysniveau: {name} (sandsynligvis)",
+		src_trigger_wind: "Vind: {name} (sandsynligvis)",
+		src_trigger_other: "Udløser: {name} (sandsynligvis)",
+		src_trigger_timer: "Plejd-timer efter {name} (sandsynligvis)",
+		srcgrp_trigger: "Anden sensor eller udløser",
 		src_plejd_nomotion: "Ingen bevægelse: {name} (sandsynligvis)",
 		srcgrp_ha: "Home Assistant (person)",
 		srcgrp_auto: "Automatisering eller script",
@@ -10585,6 +10605,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-tilannevalaistus: {name}",
 		src_plejd_schedule: "Plejd-aikataulu: {name}",
 		src_plejd_motion: "Liike: {name} (todennäköisesti)",
+		src_trigger_light: "Valoisuus: {name} (todennäköisesti)",
+		src_trigger_wind: "Tuuli: {name} (todennäköisesti)",
+		src_trigger_other: "Laukaisin: {name} (todennäköisesti)",
+		src_trigger_timer: "Plejd-ajastin: {name} (todennäköisesti)",
+		srcgrp_trigger: "Muu anturi tai laukaisin",
 		src_plejd_nomotion: "Ei liikettä: {name} (todennäköisesti)",
 		srcgrp_ha: "Home Assistant (henkilö)",
 		srcgrp_auto: "Automaatio tai skripti",
@@ -10952,6 +10977,11 @@ var e = (e, t) => () => (t || (e((t = { exports: {} }).exports, t), e = null), t
 		src_plejd_scene: "Plejd-sena: {name}",
 		src_plejd_schedule: "Plejd-tímaáætlun: {name}",
 		src_plejd_motion: "Hreyfing: {name} (líklega)",
+		src_trigger_light: "Birtustig: {name} (líklega)",
+		src_trigger_wind: "Vindur: {name} (líklega)",
+		src_trigger_other: "Ræsir: {name} (líklega)",
+		src_trigger_timer: "Plejd-tímastillir eftir {name} (líklega)",
+		srcgrp_trigger: "Annar skynjari eða ræsir",
 		src_plejd_nomotion: "Engin hreyfing: {name} (líklega)",
 		srcgrp_ha: "Home Assistant (manneskja)",
 		srcgrp_auto: "Sjálfvirkni eða skrifta",
@@ -24886,7 +24916,8 @@ var Du = {
 	auto: ["automation", "script"],
 	app: ["plejd_room", "plejd_device"],
 	switch: ["plejd_input"],
-	motion: ["plejd_motion", "plejd_nomotion"],
+	motion: ["plejd_motion", "plejd_nomotion", "trigger_motion", "trigger_nomotion"],
+	trigger: ["trigger_light_level", "trigger_wind", "trigger_other", "trigger_timer"],
 	scene: ["plejd_scene", "plejd_schedule"],
 	alarm: ["alarm"],
 	ext: ["external"]
@@ -24935,9 +24966,15 @@ function Au({ hass: e }) {
 			plejd_scene: t.src_plejd_scene,
 			plejd_schedule: t.src_plejd_schedule,
 			plejd_motion: t.src_plejd_motion,
-			plejd_nomotion: t.src_plejd_nomotion
-		}[e.kind] ?? t.src_external, { name: e.kind === "plejd_motion" || e.kind === "plejd_nomotion" ? `${e.system ?? "Plejd"} ${e.name ?? ""}` : e.name ?? "" });
-		return e.trigger ? `${n} · ${Q(t.log_trigger, { trigger: e.trigger })}` : n;
+			plejd_nomotion: t.src_plejd_nomotion,
+			trigger_motion: t.src_plejd_motion,
+			trigger_nomotion: t.src_plejd_nomotion,
+			trigger_light_level: t.src_trigger_light,
+			trigger_wind: t.src_trigger_wind,
+			trigger_other: t.src_trigger_other,
+			trigger_timer: t.src_trigger_timer
+		}[e.kind] ?? t.src_external, { name: e.kind.startsWith("trigger_") ? [e.system, e.name].filter(Boolean).join(" ") + (e.value ? `, ${e.value}` : "") : e.kind === "plejd_motion" || e.kind === "plejd_nomotion" ? `${e.system ?? "Plejd"} ${e.name ?? ""}` : e.name ?? "" }), r = e.trigger ? `${n} · ${Q(t.log_trigger, { trigger: e.trigger })}` : n;
+		return e.cause ? `${r} · ${A(e.cause)}` : r;
 	}, j = (e) => {
 		let n = ku(e);
 		return n === "alarm" ? t.alarm_states[e.state] ?? e.state : n === "dim" ? Q(t.log_dimmed, {
@@ -24958,7 +24995,7 @@ function Au({ hass: e }) {
 	}, M = (e) => `${String(e.getHours()).padStart(2, "0")}:${String(e.getMinutes()).padStart(2, "0")}`, N = (e) => {
 		let t = M(e), { from: n, to: r } = x;
 		return n <= r ? t >= n && t < r : t >= n || t < r;
-	}, P = n ?? [], te = [...new Set(P.map((e) => e.room).filter(Boolean))].sort(), ne = p.trim().toLowerCase(), re = P.filter((e) => new Date(e.t) >= T && h[ku(e)] && (!_ || Ou[_].includes(e.source.kind)) && (!y || e.room === y) && (!x.on || N(new Date(e.t))) && (!ne || [
+	}, P = n ?? [], te = [...new Set(P.map((e) => e.room).filter(Boolean))].sort(), ne = p.trim().toLowerCase(), re = P.filter((e) => new Date(e.t) >= T && h[ku(e)] && (!_ || Ou[_].includes(e.source.kind) || Ou[_].includes(e.source.cause?.kind)) && (!y || e.room === y) && (!x.on || N(new Date(e.t))) && (!ne || [
 		e.name,
 		e.room,
 		A(e.source),
@@ -24974,6 +25011,7 @@ function Au({ hass: e }) {
 		app: t.srcgrp_app,
 		switch: t.srcgrp_switch,
 		motion: t.srcgrp_motion,
+		trigger: t.srcgrp_trigger,
 		scene: t.srcgrp_scene,
 		alarm: t.srcgrp_alarm,
 		ext: t.srcgrp_ext
