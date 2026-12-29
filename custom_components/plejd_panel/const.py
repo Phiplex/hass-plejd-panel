@@ -32,6 +32,9 @@ LEVEL_TOLERANCE = 3  # how far (of 255) a lamp's level may be from the expected 
 # pyplejd keeps a motion sensor "on" this long after its last motion report.
 MOTION_COOLDOWN = timedelta(seconds=75)
 NO_MOTION_TOLERANCE = 15.0  # how far (seconds) a change may be from a lamp's no-motion timer and still match it
+# Measured: a 1 min timer started from outside Plejd switches off 16-21 s late; 2 and 3 min timers 1-5 s.
+SHORT_TIMER = 60  # seconds
+SHORT_TIMER_LATE = 30.0  # how late (seconds) a change may be for such a timer started by plejd_panel.trigger
 # hass-plejd shows a lamp as off as soon as it connects; the real state arrives afterwards.
 CONNECT_SETTLE = 60.0
 # An event entity restores its last event after a restart or reconnect; older timestamps are not news.

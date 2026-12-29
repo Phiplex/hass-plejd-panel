@@ -70,6 +70,8 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **1.0.1** A 1 min timer started by `plejd_panel.trigger` may switch off up to 30 s late and still shows No motion
+  (measured 16-21 s late). Other timers keep the 15 s margin.
 - **1.0.0** Code restructured into small modules. A fade that ends at the level its dim row began shows that level.
   A level reported right after switch-on keeps the switch-on's source. End-only mode keeps the fade's result when
   something cuts the fade short. The Log tab refreshes every minute.

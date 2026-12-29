@@ -1,4 +1,5 @@
 import json, types
+import pytest
 from datetime import timedelta
 from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
@@ -224,3 +225,28 @@ async def test_check_timer_and_reload(hass, freezer):
     await run(hass, freezer, log, ids, on, "activated", [(1, "golv", 50)])
     await log.async_stop()  # unloaded mid-fade: the end-only row is still written
     assert [(e["state"], e["brightness"]) for e in log.entries] == [("on", 50)]
+
+
+# Timers measured on real hardware: 1 min runs 16-21 s long, 2 and 3 min within 5 s.
+@pytest.mark.parametrize(
+    ("timeout", "elapsed", "labelled"),
+    [
+        (60, 44, False), (60, 46, True), (60, 76, True), (60, 81, True), (60, 89, True), (60, 92, False),
+        (120, 122, True), (120, 138, False), (180, 185, True), (180, 198, False),
+    ],
+)
+async def test_trigger_timer_margin(hass, freezer, timeout, elapsed, labelled):
+    log, ids, _on, _off = await setup(hass)
+    raw = hass.data["plejd"]["x"].manager.cloud._details_raw
+    raw["outputSettings"] = [
+        {"deviceId": "golv", "output": 0, "proximityTimer": {"dayMode": {"active": True, "timeout": timeout}}}
+    ]
+    await wait(hass, freezer, 100)
+    log.async_trigger({"name": "Hall", "kind": "motion", "lights": [ids["golv"]]})
+    lamp(hass, ids["golv"], 80)
+    await hass.async_block_till_done()
+    await wait(hass, freezer, elapsed)
+    lamp(hass, ids["golv"], None)
+    await hass.async_block_till_done()
+    assert (log.entries[-1]["source"]["kind"] == "trigger_nomotion") is labelled
+    await log.async_stop()

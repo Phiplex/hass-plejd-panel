@@ -27,6 +27,8 @@ from .const import (
     LEVEL_TOLERANCE,
     NO_MOTION_TOLERANCE,
     SCENE_WINDOW,
+    SHORT_TIMER,
+    SHORT_TIMER_LATE,
     TRIGGER_WINDOW,
 )
 from .lamps import room_name, room_of
@@ -261,7 +263,10 @@ class Causes:
                 due = timer.timeout
             else:
                 continue
-            if abs(elapsed - due) <= NO_MOTION_TOLERANCE:
+            late = NO_MOTION_TOLERANCE
+            if timer.timeout == SHORT_TIMER and last.cause["kind"].startswith("trigger_"):
+                late = SHORT_TIMER_LATE
+            if -NO_MOTION_TOLERANCE <= elapsed - due <= late:
                 return dict(last.cause)
         return source
 
