@@ -1,7 +1,44 @@
-"""Constants for the Plejd dashboard add-on."""
+"""Names, storage keys and timing values shared by the integration."""
+
+from __future__ import annotations
+
+from datetime import timedelta
 
 DOMAIN = "plejd_panel"
 HASS_PLEJD_DOMAIN = "plejd"  # thomasloven/hass-plejd
 
 # Options
 CONF_FADE_END_ONLY = "fade_end_only"  # a schedule fade gives one row per lamp, with the end result
+
+DATA_ACTIVITY = f"{DOMAIN}_activity"
+
+# Log storage
+RETENTION = timedelta(days=30)
+MAX_ENTRIES = 50000
+
+# How long after something happened a lamp change is still credited to it (seconds).
+# Lamps report their new state one by one over the mesh, so the reports after one command can be spread out.
+TRIGGER_WINDOW = 3.0  # button press
+SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
+UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
+MOTION_WINDOW = 10.0  # lamps of the motion sensor
+# How far a plejd_panel.trigger call and a lamp's report may be apart, in either order. A system outside Home
+# Assistant (HomeKit) switches the lamp and tells us by separate routes, so either one can arrive first.
+CAUSE_WINDOW = 10.0
+
+DIM_SETTLE = 3.0  # a dim is finished once the level has stayed put this long
+CHECK_DELAY = 20.0  # seconds after a scene or schedule (and its fade) before the lamps are compared with the site data
+LEVEL_TOLERANCE = 3  # how far (of 255) a lamp's level may be from the expected one and still count
+# pyplejd keeps a motion sensor "on" this long after its last motion report.
+MOTION_COOLDOWN = timedelta(seconds=75)
+NO_MOTION_TOLERANCE = 15.0  # how far (seconds) a change may be from a lamp's no-motion timer and still match it
+# hass-plejd shows a lamp as off as soon as it connects; the real state arrives afterwards.
+CONNECT_SETTLE = 60.0
+# An event entity restores its last event after a restart or reconnect; older timestamps are not news.
+MAX_EVENT_AGE = timedelta(seconds=30)
+# Plejd's hidden scene for a schedule's night mode is named "<schedule> Nattläge".
+NIGHT_SUFFIX = " Nattläge"
+NIGHT_MAX = timedelta(hours=24)
+
+LAMP_DOMAINS = ("light", "switch")
+IGNORED_STATES = ("unavailable", "unknown")
