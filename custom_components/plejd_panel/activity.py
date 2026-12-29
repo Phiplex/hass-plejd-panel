@@ -10,6 +10,7 @@ the log survives restarts and recorder purges.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections import OrderedDict, deque
@@ -28,7 +29,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, HASS_PLEJD_DOMAIN
+from .const import CONF_FADE_END_ONLY, DOMAIN, HASS_PLEJD_DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,6 +62,7 @@ MAX_EVENT_AGE = timedelta(seconds=30)
 NIGHT_SUFFIX = " Nattläge"
 NIGHT_MAX = timedelta(hours=24)
 _TRACKED_DOMAINS = ("light", "switch")
+_SCHEDULE_SCENE_TYPES = ("TimeEventScene", "AstroEventScene")
 _IGNORED_STATES = ("unavailable", "unknown")
 _ALERT_STORE_KEY = f"{DOMAIN}.activity_alerts"
 _STORE_KEY = f"{DOMAIN}.activity"
@@ -85,6 +87,7 @@ class PlejdActivityLog:
 
     def __init__(self, hass: HomeAssistant, entry) -> None:
         self.hass = hass
+        self._entry = entry
         self._store: Store = Store(hass, 1, f"{_STORE_KEY}.{entry.entry_id}")
         self._alert_store: Store = Store(hass, 1, f"{_ALERT_STORE_KEY}.{entry.entry_id}")
         self.entries: list[dict[str, Any]] = []  # oldest first
@@ -105,6 +108,7 @@ class PlejdActivityLog:
         self._causes: list[dict[str, Any]] = []  # recent plejd_panel.trigger calls
         self._rows: deque[tuple[float, dict[str, Any]]] = deque(maxlen=500)  # newest rows, for late triggers
         self._checks: list[dict[str, Any]] = []  # scenes and schedules waiting to be verified
+        self._fades: dict[str, dict[str, Any]] = {}  # lamps now fading under a schedule: entity_id -> fade
 
     async def async_load(self) -> None:
         self.entries = list((await self._store.async_load() or {}).get("entries", []))[-MAX_ENTRIES:]
@@ -133,6 +137,7 @@ class PlejdActivityLog:
         self._unsubs = []
         for check in self._checks:
             check["cancel"]()
+            self._end_fades(check)
         self._checks = []
         if self._can_save:
             await self._store.async_save({"entries": self.entries})
@@ -318,8 +323,38 @@ class PlejdActivityLog:
                 lamps[e.entity_id] = (state if state in ("on", "off") else None, level)
         return lamps or None
 
+    def _schedule_info(self, unique_id: str) -> tuple[bool, int]:
+        """Whether a scene belongs to a Plejd schedule, and that schedule's fade time in seconds (site data)."""
+        scene_id = unique_id.split(":")[0]
+        scheduled, fade = False, 0
+        try:
+            for site in self.hass.data.get(HASS_PLEJD_DOMAIN, {}).values():
+                raw = site.manager.cloud._details_raw
+                for scene in raw.get("scenes") or []:
+                    if scene.get("sceneId") == scene_id:
+                        kind = json.loads(scene.get("settings") or "{}").get("SceneType")
+                        scheduled = scheduled or kind in _SCHEDULE_SCENE_TYPES
+                for event in [*(raw.get("timeEvents") or []), *(raw.get("astroEvents") or [])]:
+                    if event.get("sceneId") != scene_id or event.get("dirtyRemove"):
+                        continue
+                    scheduled = True
+                    if isinstance(seconds := event.get("fadeTime"), int):
+                        fade = max(fade, seconds)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return False, 0  # not the data we expect (another hass-plejd version)
+        return scheduled, fade
+
+    def _dimmable(self, entity_id: str) -> bool:
+        state = self.hass.states.get(entity_id)
+        modes = state.attributes.get("supported_color_modes") if state else None
+        return entity_id.startswith("light.") and bool(set(modes or ()) - {"onoff"})
+
     def _start_check(
-        self, source: dict[str, Any], reg: er.RegistryEntry, expected: dict[str, tuple[str, int | None]]
+        self,
+        source: dict[str, Any],
+        reg: er.RegistryEntry,
+        expected: dict[str, tuple[str, int | None]],
+        fade: int = 0,
     ) -> None:
         for older in self._checks:  # a newer command decides what these lamps should be
             for entity_id in expected:
@@ -330,12 +365,20 @@ class PlejdActivityLog:
             "source": source,
             "entity_id": reg.entity_id,
         }
+        if fade:
+            since = time.monotonic()
+            for entity_id, (want, level) in expected.items():
+                if self._dimmable(entity_id):  # other lamps switch at once and are logged as usual
+                    target = 0 if want == "off" else round(level / 255 * 100) if level else None  # percent
+                    self._fades[entity_id] = {
+                        "check": check, "since": since, "want": want, "target": target, "row": None, "last": None
+                    }
 
         @callback
         def done(_now) -> None:
             self._finish_check(check)
 
-        check["cancel"] = async_call_later(self.hass, CHECK_DELAY, done)
+        check["cancel"] = async_call_later(self.hass, fade + CHECK_DELAY, done)
         self._checks.append(check)
 
     def _note_checked(self, old, new) -> None:
@@ -351,6 +394,7 @@ class PlejdActivityLog:
     @callback
     def _finish_check(self, check: dict[str, Any]) -> None:
         self._checks.remove(check)
+        self._end_fades(check)
         if not (expected := check["expected"]):
             return
         wrong = []
@@ -393,12 +437,101 @@ class PlejdActivityLog:
                 self._triggers.remove(t)
                 break
         window = SCENE_WINDOW if members else UNKNOWN_SCENE_WINDOW
+        for entity_id in members or ():  # a newer command ends an older fade
+            self._fades.pop(entity_id, None)
         self._note_trigger(source, window=window, members=members, want=want)
         if lamps:
             # A schedule turning off switches its lamps off, whatever the scene stores.
             expected = {e: (want or state, None if want else level) for e, (state, level) in lamps.items() if want or state}
             if expected:
-                self._start_check(source, reg, expected)
+                fade = self._schedule_info(reg.unique_id)[1] if source["kind"] == "plejd_schedule" else 0
+                self._start_check(source, reg, expected, fade)
+
+    # ---- schedule fade (dimtid) ------------------------------------------------------------------
+
+    def _fade_interrupted(self, fade: dict[str, Any], old, new) -> bool:
+        """Whether something other than the fade made this change of a fading lamp."""
+        entity_id = new.entity_id
+        since = fade["since"]
+        switched = old.state != new.state
+        # A fade towards on never turns a lamp off, and one towards off never turns it on.
+        if switched and new.state != fade["want"] and (fade["want"] == "on" or new.state == "on"):
+            return True
+        called = self._calls.get(new.context.id)
+        if called is not None and called >= since and self._ha_source(new.context):
+            return True
+        now = time.monotonic()
+        if self._scene_call and self._scene_call[0] >= since and now - self._scene_call[0] <= TRIGGER_WINDOW * 2:
+            return True
+        if any(
+            c["time"] >= since and now - c["time"] <= c["window"] and entity_id in c["members"] for c in self._causes
+        ):
+            return True
+        before, after = _pct(old), _pct(new)
+        target = fade["target"]
+        backwards = None not in (before, after, target) and abs(after - target) > abs(before - target)
+        for t in self._triggers:
+            if t["time"] < since or now - t["time"] > t["window"]:
+                continue
+            kind = t["source"]["kind"]
+            # A button press says nothing about which lamps it controls, so the change must also look like one.
+            if kind == "plejd_input" and (switched or backwards):
+                return True
+            if kind == "plejd_motion" and (
+                entity_id in t["members"] if t["members"] is not None else t["room"] in (None, self._room_of(entity_id))
+            ):
+                return True
+        return False
+
+    def _fade_entry(self, reg: er.RegistryEntry, state, source: dict[str, Any]) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "t": state.last_updated.isoformat(),
+            "type": "state",
+            "entity_id": state.entity_id,
+            "name": state.attributes.get("friendly_name", state.entity_id),
+            "state": state.state,
+            "source": dict(source),
+        }
+        if room := self._room_name(reg):
+            entry["room"] = room
+        if (pct := _pct(state)) is not None:
+            entry["brightness"] = pct
+        return entry
+
+    def _fade_step(self, fade: dict[str, Any], reg: er.RegistryEntry, old, new) -> None:
+        """A change made by a fading schedule: one row for switching and one dim row, or only the end result."""
+        before, after = _pct(old), _pct(new)
+        if old.state == new.state and (new.state != "on" or before == after):
+            return
+        fade["last"] = new.last_updated.isoformat()
+        source = fade["check"]["source"]
+        self._dims.pop(new.entity_id, None)
+        end_only = self._entry.options.get(CONF_FADE_END_ONLY, False)
+        if old.state != new.state:
+            entry = self._fade_entry(reg, new, source)
+            if not end_only:
+                self._add(entry)
+            self._maybe_alert(entry)  # night watch must not wait for the end of the fade
+        elif not end_only and before is not None and after is not None:
+            if (row := fade["row"]) is None:
+                row = fade["row"] = {**self._fade_entry(reg, new, source), "type": "dim", "from": before, "to": after}
+                row.pop("brightness", None)
+                self._add(row)
+            else:
+                row["to"], row["t_end"] = after, new.last_updated.isoformat()
+                self._save()
+
+    def _end_fades(self, check: dict[str, Any]) -> None:
+        """The check's fades are over. When only end results are wanted, this is where their rows are written."""
+        for entity_id in [e for e, f in self._fades.items() if f["check"] is check]:
+            fade = self._fades.pop(entity_id)
+            if not self._entry.options.get(CONF_FADE_END_ONLY, False) or fade["last"] is None:
+                continue
+            state = self.hass.states.get(entity_id)
+            reg = self._plejd_entry(entity_id)
+            if state is None or reg is None or state.state in _IGNORED_STATES:
+                continue
+            self._add({**self._fade_entry(reg, state, check["source"]), "t": fade["last"]})
 
     def _source(self, state, tracked_light: bool) -> dict[str, Any]:
         ha = self._ha_source(state.context)
@@ -525,6 +658,13 @@ class PlejdActivityLog:
                 return  # not a hass-plejd light/switch, or one of its diagnostic switches
         elif domain != "alarm_control_panel":
             return
+        if reg is not None and (fade := self._fades.get(entity_id)):
+            if not self._fade_interrupted(fade, old, new):
+                self._fade_step(fade, reg, old, new)
+                return
+            # Something else took over this lamp: log it as usual and leave it out of the schedule's check.
+            del self._fades[entity_id]
+            fade["check"]["expected"].pop(entity_id, None)
         if old.state == new.state:
             if new.state == "on" and reg is not None:
                 self._dim_step(new, old, reg)
@@ -606,7 +746,9 @@ class PlejdActivityLog:
             return {"kind": "plejd_schedule", "name": f"{base} (night mode start)"}
         if (start := self._nights.pop(scene, None)) and now - start < NIGHT_MAX:
             return {"kind": "plejd_schedule", "name": f"{scene} (night mode end)"}
-        # Only schedules turn off, so a scene that has ever done so is a schedule.
+        if self._schedule_info(reg.unique_id)[0]:
+            return {"kind": "plejd_schedule", "name": f"{scene} (on)"}
+        # Without that in the site data: only schedules turn off, so a scene that has ever done so is one.
         twin = reg.unique_id.removesuffix(":activated") + ":deactivated"
         twin_id = er.async_get(self.hass).async_get_entity_id("event", HASS_PLEJD_DOMAIN, twin)
         state = self.hass.states.get(twin_id) if twin_id else None

@@ -1,6 +1,26 @@
 {
   "config": {
-    "step": { "user": { "title": "Plejd Dashboard", "description": "Adds the Plejd sidebar dashboard on top of the hass-plejd integration. Nothing to configure." } },
-    "abort": { "single_instance_allowed": "Already set up." }
+    "step": {
+      "user": {
+        "title": "Plejd Dashboard",
+        "description": "Adds the Plejd sidebar dashboard on top of the hass-plejd integration. Nothing to configure."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Log settings",
+        "data": {
+          "fade_end_only": "Schedule fade: log only the end result"
+        },
+        "data_description": {
+          "fade_end_only": "One row per lamp when the fade time is over, instead of the start and the dimming."
+        }
+      }
+    }
   }
 }

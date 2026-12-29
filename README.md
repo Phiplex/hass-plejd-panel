@@ -83,3 +83,15 @@ switches nothing.
   the lamp's Plejd motion timer, counted from the last call, is labelled with the trigger. This assumes that each
   detection restarts the timer.
 - A night watch alert already sent for a change is not corrected.
+
+## Schedule fade time (v0.9.0)
+- A schedule is named "Plejd schedule" from its first run, read from the site data.
+- With a fade time (dimtid), the check runs when the fade time plus 20 s has passed, both at on and at off.
+- Each dimmable lamp gets its on/off row and one dim row, updated during the fade.
+- Settings > Devices & services > Plejd Dashboard > Configure > "Schedule fade: log only the end result" gives one
+  row per lamp instead, written when the fade time is over. Night watch still alerts when the lamp goes on.
+- A lamp leaves the fade, and the check, when Home Assistant, a motion sensor or `plejd_panel.trigger` changes it,
+  when it is switched against the fade, or when a button press comes with an on/off change or a level moving away
+  from the target. A change in the same direction as the fade, from the Plejd app for example, can't be told apart from the fade.
+- A Home Assistant restart during a fade loses that fade's check.
+- Site data is read when hass-plejd starts: reload it after changing a schedule in the Plejd app.
