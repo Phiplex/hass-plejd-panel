@@ -471,3 +471,11 @@ def test_level_bytes_are_one_number_low_byte_first():
     fields, bits = mesh._anatomy(site.AddressBook({}), bytes.fromhex("250110009801242500"))
     assert [f[0] for f in fields[5:7]] == ["24", "25"]
     assert fields[5][2] == "With decimals: 0x2524 = 9508 of 65535 = 14.51%" and bits == []
+
+
+def test_read_reply_and_fault_flags_are_labelled():
+    book = site.AddressBook({})
+    fields, _ = mesh._anatomy(book, bytes.fromhex("33010300381b00"))
+    assert fields[2] == ["03", "message type: reply to a read request"]
+    text, _ = mesh._words(book, set(), *mesh.parts(bytes.fromhex("000110002b")))
+    assert text == "Fault flags, address 0 (0x002b, name from another project, not confirmed)"

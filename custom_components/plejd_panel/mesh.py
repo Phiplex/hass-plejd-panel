@@ -24,6 +24,9 @@ _LOGGER = logging.getLogger(__name__)
 
 CMD_REARM, CMD_BUTTON, CMD_CLOCK, CMD_SCENE = 0x0015, 0x0016, 0x001B, 0x0021
 CMD_ORDER, CMD_LEVEL, CMD_LEVEL_2, CMD_SENSOR = 0x0097, 0x0098, 0x00C8, 0x0420
+# Named by another project (8408323/ha-plejd, from the Plejd app), not confirmed.
+CMD_FAULTS = 0x002B
+TYPE_READ_REPLY = 0x03  # read (2) + ack (1)
 
 
 def parts(data: bytes) -> tuple[int, int, bytes]:
@@ -174,6 +177,9 @@ def _words(book: site.AddressBook, own: set[int], to: int, command: int, payload
         return f"Scene {name}{' off' if off else ''}{by}", bool(own & lamps)
     if command == CMD_SENSOR:
         return f"Report from {book.sensor(to)}", mine
+    if command == CMD_FAULTS:
+        who = f"address {to}" if to == 0 else book.target(to)
+        return f"Fault flags, {who} (0x002b, name from another project, not confirmed)", mine
     return f"Message of unknown type 0x{command:04x}, address {to} ({book.target(to)})", mine
 
 
@@ -184,6 +190,7 @@ _COMMANDS = {
     CMD_LEVEL: "state and level report",
     CMD_LEVEL_2: "state and level report",
     CMD_SENSOR: "sensor data",
+    CMD_FAULTS: "fault flags (name from another project, not confirmed)",
 }
 _PACKAGES = {1: "white balance", 3: "source", 6: "light level (lux)", 7: "window control", 16: "channel",
              22: "battery", 24: "tilt"}
@@ -195,7 +202,7 @@ def _anatomy(book: site.AddressBook, data: bytes) -> tuple[list[list[str]], list
     fields = [
         [f"{to:02x}", f"address {to}: {_address(book, to, command)}"],
         [f"{data[1]:02x}", "version"],
-        [f"{data[2]:02x}", "message type" + (" (no reply wanted)" if data[2] == 0x10 else "")],
+        [f"{data[2]:02x}", "message type" + {0x10: " (no reply wanted)", TYPE_READ_REPLY: ": reply to a read request"}.get(data[2], "")],
         [data[3:5].hex(" "), f"command 0x{command:04x}: {_COMMANDS.get(command, 'meaning not known')}"],
     ]
     bits: list[str] = []
