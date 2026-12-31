@@ -18,7 +18,7 @@ it came from:
 | Source | How it is known |
 | --- | --- |
 | A person, automation, script | Home Assistant's own record |
-| Switch or remote (likely) | A button press (for switches also the release) within 3 s, see below |
+| Switch or remote (likely) | A button press (for switches also the release) within 3 s (longer for the button's own lamps), see below |
 | Plejd scene / schedule (on, off, night mode start, night mode end) | The scene event and the site data |
 | Motion / No motion (likely) | A Plejd motion sensor, and the lamp's timer in the site data |
 | A trigger from outside Plejd | The `plejd_panel.trigger` action |
@@ -28,6 +28,12 @@ it came from:
   spring push button: the press; standard switch: press and release; on/off switch: press explains "on",
   release explains "off".
   A button message arriving just after the change (within 0.3 s) is matched too.
+- **Which lamps a button can explain:** those listening to its group in the site data, and no others. Their change
+  must match the on/off order the button sent. A lamp that reports late still counts, up to 30 s, if no scene or
+  other order to it came in between. A button without such a link can explain any lamp, within 3 s.
+- **Mesh messages:** an "Outside Home Assistant" row can be tapped to show what was heard on the mesh from 20 s
+  before to 2 s after, in words and as raw bytes. Lines about that lamp are highlighted. Other lamps' level reports
+  and the clock are left out. Only rows logged from 1.2.0 on have them. Listening only: nothing is sent.
 - **Scene check:** 20 s after a scene or schedule (plus its fade time) a row says "check: N of M as expected" and
   names lamps that differ, in on/off and dim level.
 - **Fade time (dimtid):** dimmable lamps get their on/off row and one dim row. Configure > "Schedule fade: log only
@@ -63,6 +69,7 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 | `causes.py` | Why a lamp changed |
 | `scenes.py` | Scene and schedule names, check, fade |
 | `journal.py` | Rows: building, dim merging, storage |
+| `mesh.py` | Keeps the mesh messages hass-plejd receives and puts them into words |
 | `site.py` | The only reader of hass-plejd's site data |
 | `nightwatch.py` | Alerts |
 | `api.py` | The action and websocket commands |
@@ -74,6 +81,8 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **1.2.0** A button press explains only the lamps it controls, also when they report late. "Outside Home Assistant"
+  rows open to show the mesh messages around them in words.
 - **1.0.1** A 1 min timer started by `plejd_panel.trigger` may switch off up to 30 s late and still shows No motion
   (measured 16-21 s late). Other timers keep the 15 s margin.
 - **1.0.0** Code restructured into small modules. A fade that ends at the level its dim row began shows that level.

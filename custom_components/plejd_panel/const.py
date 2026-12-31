@@ -26,6 +26,15 @@ MAX_ENTRIES = 50000
 TRIGGER_WINDOW = 3.0  # button press
 # The switching command can reach Home Assistant before the button message that belongs to it (seen: 0.1 s).
 LATE_BUTTON_WINDOW = 0.3
+# A press on a button whose lamps are known from the site data. A lamp's report can be much later than the order
+# (seen: 19 s), so such a lamp keeps the credit this long, if its change matches the order on the mesh.
+LINKED_BUTTON_WINDOW = 30.0
+# Mesh messages kept with an "Outside Home Assistant" row (seconds before and after the change).
+MESH_BEFORE = 20.0
+MESH_AFTER = 2.0
+MESH_MAX = 30  # messages per row
+MESH_KEEP = 60.0  # how long a message is held in memory
+MESH_ORDER_EARLY = 0.5  # an order can arrive this long before the button message it belongs to
 SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
 UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
 MOTION_WINDOW = 10.0  # lamps of the motion sensor

@@ -26,6 +26,7 @@ from .const import (
     DOMAIN,
     LATE_BUTTON_WINDOW,
     LEVEL_TOLERANCE,
+    LINKED_BUTTON_WINDOW,
     NO_MOTION_TOLERANCE,
     SCENE_WINDOW,
     SHORT_TIMER,
@@ -55,6 +56,7 @@ class Cue:
     room: str | None = None  # only lamps in this room
     at: str = field(default_factory=lambda: dt_util.utcnow().isoformat())
     used: set[str] = field(default_factory=set)  # lamps already credited: a later change has another cause
+    address: int | None = None  # a button's group address: its order on the mesh says on or off
 
     def fresh(self, now: float) -> bool:
         return now - self.time <= self.window
@@ -91,8 +93,9 @@ def joined(source: dict[str, Any], cause: dict[str, Any]) -> dict[str, Any] | No
 
 
 class Causes:
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, mesh=None) -> None:
         self.hass = hass
+        self.mesh = mesh
         # Kept in hass.data so that a reload of this integration does not forget who did what.
         self._runs: OrderedDict[str, tuple[float, dict[str, str]]] = hass.data.setdefault(_DATA_RUNS, OrderedDict())
         self._calls: OrderedDict[str, float] = hass.data.setdefault(_DATA_CALLS, OrderedDict())
@@ -143,7 +146,11 @@ class Causes:
 
     def note_report(self, source: dict[str, Any], *, window: float = TRIGGER_WINDOW, **limits: Any) -> Cue:
         now = time.monotonic()
-        self._reports = [c for c in self._reports if now - c.time <= SCENE_WINDOW][-20:]
+        keep = max(SCENE_WINDOW, LINKED_BUTTON_WINDOW)
+        self._reports = [c for c in self._reports if now - c.time <= keep][-40:]
+        if (address := limits.get("address")) is not None:
+            # A new press on the same button replaces what the earlier one could explain.
+            self._reports = [c for c in self._reports if c.address != address]
         cue = Cue(now, source, window, **limits)
         self._reports.append(cue)
         return cue
@@ -165,6 +172,8 @@ class Causes:
                 continue
             if cue.want and entry["state"] != cue.want:
                 continue
+            if cue.members is not None and entity_id not in cue.members:
+                continue
             entry["source"] = dict(cue.source)
             cue.used.add(entity_id)  # this message is spent for the lamp: its next change has another cause
             changed = True
@@ -185,10 +194,28 @@ class Causes:
         for cue in reversed(self._reports):
             if not cue.fresh(now) or (since is not None and cue.time <= since):
                 continue
-            if cue.fits(self.hass, state):
+            if cue.fits(self.hass, state) and self._order_allows(cue, state, now):
                 cue.used.add(state.entity_id)
                 return {**cue.source, "_at": cue.at}
         return None
+
+    def _order_allows(self, cue: Cue, state: State, now: float) -> bool:
+        """For a button with known lamps: the change must agree with the order the button sent, and a late one
+        needs that order, with nothing after it that could have switched the lamp instead."""
+        if cue.address is None:
+            return True
+        late = now - cue.time > TRIGGER_WINDOW
+        order = self.mesh.order(cue.address, cue.time) if self.mesh else None
+        if order is None:
+            return not late
+        when, want = order
+        if state.state != want:
+            return False
+        if not late:
+            return True
+        reg = er.async_get(self.hass).async_get(state.entity_id)
+        own = site.address_book(self.hass, {}).listens(reg.unique_id) if reg else set()
+        return not self.mesh.superseded(when, own)
 
     # ---- the cause of one change --------------------------------------------------------------
 
@@ -321,7 +348,12 @@ class Causes:
                 continue
             kind = cue.source["kind"]
             # A button press says nothing about which lamps it controls, so the change must also look like one.
-            if kind == "plejd_input" and (switched or backwards):
+            if (
+                kind == "plejd_input"
+                and (switched or backwards)
+                and now - cue.time <= TRIGGER_WINDOW
+                and (cue.members is None or entity_id in cue.members)
+            ):
                 return True
             if kind == "plejd_motion" and (
                 entity_id in cue.members

@@ -17,6 +17,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from . import site
@@ -29,6 +30,8 @@ from .const import (
     DIM_SETTLE,
     IGNORED_STATES,
     LAMP_DOMAINS,
+    LINKED_BUTTON_WINDOW,
+    MESH_AFTER,
     MAX_EVENT_AGE,
     MOTION_COOLDOWN,
     MOTION_WINDOW,
@@ -36,6 +39,7 @@ from .const import (
 )
 from .journal import Journal, dim_row, state_row
 from .lamps import friendly_name, percent, plejd_entry, plejd_lamps, room_name, room_of
+from .mesh import Mesh
 from .nightwatch import NightWatch
 from .scenes import Scenes, scene_lamps
 
@@ -47,7 +51,9 @@ class PlejdActivityLog:
         self.hass = hass
         self.journal = Journal(hass, entry.entry_id)
         self.watch = NightWatch(hass, entry.entry_id)
-        self.causes = Causes(hass)
+        self.mesh = Mesh(hass)
+        self.causes = Causes(hass, self.mesh)
+        self._pending: set = set()  # timers waiting to save a row's mesh messages
         self.scenes = Scenes(hass, entry, self.causes, self.journal, self.watch)
         self._unsubs: list = []
         self._started = 0.0
@@ -66,6 +72,7 @@ class PlejdActivityLog:
     def async_start(self) -> None:
         bus = self.hass.bus
         self._started = time.monotonic()
+        self.mesh.attach()
         self._unsubs = [
             bus.async_listen("state_changed", self._on_state_changed),
             bus.async_listen("automation_triggered", self.causes.note_run),
@@ -77,6 +84,10 @@ class PlejdActivityLog:
         for unsub in self._unsubs:
             unsub()
         self._unsubs = []
+        for cancel in self._pending:
+            cancel()
+        self._pending.clear()
+        self.mesh.detach()
         self.scenes.stop()
         await self.journal.async_flush()
 
@@ -87,6 +98,7 @@ class PlejdActivityLog:
         old, new = event.data.get("old_state"), event.data.get("new_state")
         if new is None:
             return
+        self.mesh.attach()
         entity_id = new.entity_id
         if new.state not in IGNORED_STATES and (old is None or old.state in IGNORED_STATES):
             self._online[entity_id] = time.monotonic()
@@ -133,6 +145,7 @@ class PlejdActivityLog:
         if reg is not None and (pct := percent(new)) is not None:
             row["brightness"] = pct
         self.journal.add(row)
+        self._keep_messages(row, reg)
         if new.state == "on":
             self._switched_on[new.entity_id] = (time.monotonic(), row)
         self.watch.check(row)
@@ -154,6 +167,40 @@ class PlejdActivityLog:
         if room := room_name(self.hass, reg):
             row["room"] = room
         self.journal.open_dim(row)
+        self._keep_messages(row, reg)
+
+    def _keep_messages(self, row: dict[str, Any], reg: er.RegistryEntry | None) -> None:
+        """Save the mesh messages around an unexplained change with its row, once the later ones have come."""
+        if reg is None or row["source"]["kind"] != "external":
+            return
+        when = time.monotonic()
+        own = site.address_book(self.hass, {}).listens(reg.unique_id)
+
+        @callback
+        def collect(_now) -> None:
+            self._pending.discard(cancel)
+            if row["source"]["kind"] != "external":
+                return  # explained in the meantime
+            if messages := self.mesh.around(when, own):
+                row["mesh"], row["uid"] = messages, reg.unique_id
+                self.journal.save()
+
+        cancel = async_call_later(self.hass, MESH_AFTER, collect)
+        self._pending.add(cancel)
+
+    def messages(self, t: str, entity_id: str) -> list[dict[str, Any]]:
+        """The saved mesh messages of one row, in words."""
+        for row in reversed(self.entries):
+            if row["t"] == t and row["entity_id"] == entity_id and "mesh" in row:
+                names = {}
+                for entry in er.async_get(self.hass).entities.values():
+                    if entry.platform == "plejd" and (state := self.hass.states.get(entry.entity_id)):
+                        if entry.domain in LAMP_DOMAINS:
+                            names[entry.unique_id] = friendly_name(state)
+                        elif entry.unique_id.endswith(":press"):
+                            names[entry.unique_id.removesuffix(":press")] = friendly_name(state).removesuffix(" pressed")
+                return self.mesh.describe(row, names)
+        return []
 
     def _cause_of_switch_on(self, entity_id: str) -> dict[str, Any] | None:
         """A level reported right after the lamp went on (soft start) belongs to what turned it on."""
@@ -201,7 +248,12 @@ class PlejdActivityLog:
             want = "off" if released else "on"
         if released:
             name = f"{name.removesuffix(' pressed')} released"
-        cue = self.causes.note_report({"kind": "plejd_input", "name": name}, want=want)
+        limits: dict[str, Any] = {"want": want}
+        if link := site.button_link(self.hass, reg.unique_id):
+            address, outputs = link
+            if lamps := {e.entity_id for e in plejd_lamps(self.hass) if e.unique_id in outputs}:
+                limits.update(members=lamps, address=address, window=LINKED_BUTTON_WINDOW)
+        cue = self.causes.note_report({"kind": "plejd_input", "name": name}, **limits)
         if self.causes.late_report(cue, self.journal.recent):
             self.journal.save()
 

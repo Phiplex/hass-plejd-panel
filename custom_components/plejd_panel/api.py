@@ -83,15 +83,35 @@ async def ws_list(hass: HomeAssistant, connection, msg) -> None:
         msg["id"],
         {
             "entries": [
-                {**e, "source": {**e["source"], "name": names[e["source"]["user_id"]]}}
-                if e["source"].get("user_id")
-                else e
+                _listed(
+                    {**e, "source": {**e["source"], "name": names[e["source"]["user_id"]]}}
+                    if e["source"].get("user_id")
+                    else e
+                )
                 for e in entries
             ],
             "more": len(picked) > len(entries),
             "oldest": log.entries[0]["t"] if log.entries else None,
         },
     )
+
+
+def _listed(entry: dict[str, Any]) -> dict[str, Any]:
+    """A row for the list: only how many mesh messages it has; they are fetched when the row is opened."""
+    if "mesh" not in entry or entry["source"].get("kind") != "external":
+        return {k: v for k, v in entry.items() if k not in ("mesh", "uid")}
+    return {**{k: v for k, v in entry.items() if k != "uid"}, "mesh": len(entry["mesh"])}
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): "plejd_panel/activity/mesh", vol.Required("t"): str, vol.Required("entity_id"): str}
+)
+@callback
+def ws_mesh(hass: HomeAssistant, connection, msg) -> None:
+    if (log := _log_or_error(hass, connection, msg)) is None:
+        return
+    connection.send_result(msg["id"], {"messages": log.messages(msg["t"], msg["entity_id"])})
 
 
 @websocket_api.require_admin
@@ -142,5 +162,6 @@ def async_register(hass: HomeAssistant) -> None:
 
     hass.services.async_register(DOMAIN, "trigger", trigger, schema=TRIGGER_SCHEMA)
     websocket_api.async_register_command(hass, ws_list)
+    websocket_api.async_register_command(hass, ws_mesh)
     websocket_api.async_register_command(hass, ws_alerts_get)
     websocket_api.async_register_command(hass, ws_alerts_set)

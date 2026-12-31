@@ -122,3 +122,114 @@ def sensor_outputs(hass: HomeAssistant, unique_id: str) -> set[str]:
     except _SHAPE_ERRORS:
         return set()
     return outputs
+
+
+def button_link(hass: HomeAssistant, unique_id: str) -> tuple[int, set[str]] | None:
+    """A button's group address and the outputs listening to it; None if the data names none."""
+    try:
+        device_id, _, number, *_ = unique_id.split(":")
+        for raw in _raw_sites(hass):
+            address = raw["inputAddress"].get(device_id, {}).get(number)
+            if address is None or address == 255:
+                continue
+            outputs = {
+                f"{lamp_id}:O:{o}"
+                for lamp_id, groups in raw["outputGroups"].items()
+                for o, listed in groups.items()
+                if address in listed
+            }
+            if outputs:
+                return address, outputs
+    except _SHAPE_ERRORS:
+        return None
+    return None
+
+
+class AddressBook:
+    """Who is who on the mesh, for putting messages into words. Unknown things are shown by number."""
+
+    def __init__(self, names: dict[str, str]) -> None:
+        self.names = names  # unique_id (without ":press") -> name in Home Assistant
+        self.groups: dict[str, set[int]] = {}  # output unique_id -> addresses it listens to
+        self.outputs: dict[int, str] = {}  # own address -> output unique_id
+        self.inputs: dict[int, str] = {}  # group address -> input unique_id
+        self.buttons: dict[tuple[int, int], tuple[str, int | None]] = {}  # (device address, input) -> uid, group
+        self.rooms: dict[int, str] = {}
+        self.titles: dict[str, str] = {}  # deviceId -> title
+        self.scenes: dict[int, tuple[str, set[int]]] = {}  # scene index -> name, addresses of its lamps
+
+    def add(self, raw: dict[str, Any]) -> None:
+        self.titles.update({d["deviceId"]: d.get("title") or "" for d in raw.get("devices") or []})
+        for device_id, outputs in (raw.get("outputAddress") or {}).items():
+            for o, address in outputs.items():
+                uid = f"{device_id}:O:{o}"
+                self.outputs[address] = uid
+                self.groups.setdefault(uid, set()).add(address)
+        for device_id, outputs in (raw.get("outputGroups") or {}).items():
+            for o, listed in outputs.items():
+                self.groups.setdefault(f"{device_id}:O:{o}", set()).update(listed)
+        for device_id, device_address in (raw.get("deviceAddress") or {}).items():
+            for number, address in (raw.get("inputAddress") or {}).get(device_id, {}).items():
+                uid = f"{device_id}:I:{number}"
+                group = None if address == 255 else address
+                self.buttons[(device_address, int(number))] = (uid, group)
+                if group is not None:
+                    self.inputs[group] = uid
+        titles = {r.get("roomId"): r.get("title") for r in raw.get("rooms") or []}
+        for room_id, address in (raw.get("roomAddress") or {}).items():
+            self.rooms[address] = titles.get(room_id) or "?"
+        for scene in raw.get("scenes") or []:
+            index = (raw.get("sceneIndex") or {}).get(scene.get("sceneId"))
+            if index is None:
+                continue
+            lamps: set[int] = set()
+            for step in raw.get("sceneSteps") or []:
+                if isinstance(step, dict) and step.get("sceneId") == scene.get("sceneId"):
+                    for address, uid in self.outputs.items():
+                        if uid.startswith(f"{step.get('deviceId')}:O:") and step.get("output") in (None, int(uid[-1])):
+                            lamps.add(address)
+            self.scenes[index] = (f"“{scene.get('title')}”", lamps)
+
+    def _name(self, uid: str) -> str:
+        if uid in self.names:
+            return self.names[uid]
+        device_id, kind, number = uid.split(":")
+        title = self.titles.get(device_id) or "unnamed device"
+        return f"{title} input {int(number) + 1}" if kind == "I" else title
+
+    def listens(self, uid: str) -> set[int]:
+        return self.groups.get(uid, set())
+
+    def target(self, address: int) -> str:
+        lamps = [uid for uid, listed in self.groups.items() if address in listed]
+        if address in self.inputs and (len(lamps) != 1 or lamps[0] != self.outputs.get(address)):
+            return f"the group of {self._name(self.inputs[address])} ({len(lamps)} lights)"
+        if address in self.outputs:
+            return self._name(self.outputs[address])
+        if address in self.rooms:
+            return f"room {self.rooms[address]}"
+        if address in self.inputs:
+            return self._name(self.inputs[address])
+        return f"group {address} ({len(lamps)} lights)" if lamps else f"address {address}"
+
+    def button(self, device_address: int, number: int) -> str:
+        if found := self.buttons.get((device_address, number)):
+            return self._name(found[0])
+        return f"Input {number + 1} at address {device_address}"
+
+    def button_addresses(self, device_address: int, number: int) -> set[int]:
+        group = self.buttons.get((device_address, number), ("", None))[1]
+        return set() if group is None else {group}
+
+    def scene(self, index: int) -> tuple[str, set[int]]:
+        return self.scenes.get(index, (f"number {index}", set()))
+
+
+def address_book(hass: HomeAssistant, names: dict[str, str]) -> AddressBook:
+    book = AddressBook(names)
+    try:
+        for raw in _raw_sites(hass):
+            book.add(raw)
+    except _SHAPE_ERRORS:
+        pass  # whatever was read before the odd part is still useful
+    return book

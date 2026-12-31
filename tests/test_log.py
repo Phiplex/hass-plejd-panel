@@ -5,7 +5,7 @@ from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
-from custom_components.plejd_panel import activity, site
+from custom_components.plejd_panel import activity, api, site
 
 def _scene(scene_id, title, kind):
     return {"sceneId": scene_id, "title": title, "settings": json.dumps({"SceneType": kind})}
@@ -334,4 +334,124 @@ async def test_on_off_switch_late_message(hass, freezer):
     await step(10, "on")
     await step(2, "press")
     assert log.entries[-1]["source"]["kind"] == "external"
+    await log.async_stop()
+
+
+# ---- button links and mesh messages -----------------------------------------------------------
+
+
+class Manager:
+    def __init__(self, raw):
+        self.cloud = types.SimpleNamespace(_details_raw=raw)
+        self.seen = []
+
+    async def lastdata_callback(self, data):
+        self.seen.append(data.hex)
+
+
+async def _linked(hass, freezer):
+    """A wall button (address 26) that switches lamps a and b, but not c."""
+    await wait(hass, freezer, 100)
+    log, ids, on, off = await setup(hass, lamps=("a", "b", "c"))
+    raw = hass.data["plejd"]["x"].manager.cloud._details_raw
+    raw.update(
+        inputSettings=[{"deviceId": "wall", "input": 0, "buttonType": "PushButton"}],
+        inputAddress={"wall": {"0": 26}},
+        deviceAddress={"wall": 16},
+        outputAddress={"a": {"0": 11}, "b": {"0": 12}, "c": {"0": 13}},
+        outputGroups={"a": {"0": [11, 26]}, "b": {"0": [12, 26]}, "c": {"0": [13]}},
+        sceneIndex={SID: 1},
+        devices=[{"deviceId": "wall", "title": "Wall"}],
+    )
+    manager = Manager(raw)
+    hass.data["plejd"]["x"] = types.SimpleNamespace(manager=manager)
+    button = er.async_get(hass).async_get_or_create("event", "plejd", "wall:I:0:press", suggested_object_id="wall").entity_id
+    hass.states.async_set(button, "unknown")
+    await wait(hass, freezer, 70)
+
+    async def mesh(hexed):
+        await manager.lastdata_callback(types.SimpleNamespace(hex=hexed))
+
+    return log, ids, button, manager, mesh
+
+
+def by_lamp(log, ids):
+    names = {v: k for k, v in ids.items()}
+    return [(names[e["entity_id"]], e["state"], e["source"]["kind"]) for e in log.entries]
+
+
+async def test_button_credits_only_its_lamps_even_late(hass, freezer):
+    log, ids, button, manager, mesh = await _linked(hass, freezer)
+    await mesh("000110001610000" + "1")
+    await fire(hass, button, "press")
+    await mesh("1a0110009701")
+    lamp(hass, ids["a"], 100); await hass.async_block_till_done()
+    lamp(hass, ids["c"], 100); await hass.async_block_till_done()  # not on this button
+    await wait(hass, freezer, 19)
+    lamp(hass, ids["b"], 100); await hass.async_block_till_done()  # reports late
+    assert by_lamp(log, ids) == [("a", "on", "plejd_input"), ("c", "on", "external"), ("b", "on", "plejd_input")]
+    assert manager.seen, "hass-plejd still gets the messages"
+    await log.async_stop()
+    assert manager.lastdata_callback.__func__ is Manager.lastdata_callback
+
+
+@pytest.mark.parametrize("between", ["0c0110009701", "020110002101000001", None])
+async def test_late_report_needs_an_order_with_nothing_after(hass, freezer, between):
+    log, ids, button, _, mesh = await _linked(hass, freezer)
+    await fire(hass, button, "press")
+    if between is not None:
+        await mesh("1a0110009701")
+    await wait(hass, freezer, 10)
+    if between == "0c0110009701":
+        await mesh(between)  # an order to lamp b itself
+    elif between:
+        await mesh(between)  # a scene
+    lamp(hass, ids["b"], 100); await hass.async_block_till_done()
+    assert by_lamp(log, ids) == [("b", "on", "external")]
+    await log.async_stop()
+
+
+async def test_change_against_the_order_is_not_the_button(hass, freezer):
+    log, ids, button, _, mesh = await _linked(hass, freezer)
+    lamp(hass, ids["a"], 100); await hass.async_block_till_done()
+    log.entries.clear()
+    await fire(hass, button, "press")
+    await mesh("1a0110009701")
+    lamp(hass, ids["a"], None); await hass.async_block_till_done()
+    assert by_lamp(log, ids) == [("a", "off", "external")]
+    await log.async_stop()
+
+
+async def test_outside_row_keeps_messages_in_words(hass, freezer, hass_ws_client):
+    log, ids, button, _, mesh = await _linked(hass, freezer)
+    await mesh("0c0110009801feff00")  # another lamp's report: left out
+    await mesh("010110001bd676366b01")  # clock: left out
+    await mesh("0001100016100001")
+    await mesh("1a0110009700")
+    await mesh("020110002101000001")
+    await wait(hass, freezer, 5)
+    await mesh("0d0110009701")
+    lamp(hass, ids["c"], 100); await hass.async_block_till_done()
+    await mesh("0d0110009801feff00")
+    await wait(hass, freezer, 3)
+    row = log.entries[-1]
+    assert row["source"]["kind"] == "external"
+    hass.states.async_set(button, "unknown", {"friendly_name": "Wall input 1 pressed"})
+    client = await hass_ws_client(hass)
+    api.async_register(hass)
+    hass.data["plejd_panel_activity"] = log
+    await client.send_json_auto_id({"type": "plejd_panel/activity/list"})
+    listed = (await client.receive_json())["result"]["entries"][0]
+    assert listed["mesh"] == 5 and "uid" not in listed
+    await client.send_json_auto_id({"type": "plejd_panel/activity/mesh", "t": row["t"], "entity_id": row["entity_id"]})
+    assert len((await client.receive_json())["result"]["messages"]) == 5
+    lines = log.messages(row["t"], row["entity_id"])
+    assert [(x["text"], x["mine"]) for x in lines] == [
+        ("Wall input 1 pressed", False),
+        ("Order to the group of Wall input 1 (2 lights): off", False),
+        ("Scene “Fade Test” (started by an input)", True),  # the lamp is in the scene
+        ("Order to light.c: on", True),
+        ("light.c reports: on, 100%", True),
+    ], lines
+    assert lines[0]["offset"] == -5.0
     await log.async_stop()
