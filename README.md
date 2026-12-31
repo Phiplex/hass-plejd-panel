@@ -34,6 +34,7 @@ it came from:
 - **Mesh messages:** an "Outside Home Assistant" row can be tapped to show what was heard on the mesh from 20 s
   before to 2 s after, in words and as raw bytes. Lines about that lamp are highlighted. Other lamps' level reports
   and the clock are left out. Only rows logged from 1.2.0 on have them. Listening only: nothing is sent.
+  Tap a message to see it byte by byte, with bit values where a byte is read in bits.
 - **Scene check:** 20 s after a scene or schedule (plus its fade time) a row says "check: N of M as expected" and
   names lamps that differ, in on/off and dim level.
 - **Fade time (dimtid):** dimmable lamps get their on/off row and one dim row. Configure > "Schedule fade: log only
@@ -81,6 +82,7 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **1.3.0** Tap a mesh message to see what each byte means. Sensor reports name the sensor.
 - **1.2.0** A button press explains only the lamps it controls, also when they report late. "Outside Home Assistant"
   rows open to show the mesh messages around them in words.
 - **1.0.1** A 1 min timer started by `plejd_panel.trigger` may switch off up to 30 s late and still shows No motion

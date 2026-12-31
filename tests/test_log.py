@@ -5,7 +5,7 @@ from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
-from custom_components.plejd_panel import activity, api, site
+from custom_components.plejd_panel import activity, api, mesh, site
 
 def _scene(scene_id, title, kind):
     return {"sceneId": scene_id, "title": title, "settings": json.dumps({"SceneType": kind})}
@@ -454,4 +454,14 @@ async def test_outside_row_keeps_messages_in_words(hass, freezer, hass_ws_client
         ("light.c reports: on, 100%", True),
     ], lines
     assert lines[0]["offset"] == -5.0
+    for line in lines:  # the byte view covers every byte of the message, in order
+        assert "".join(h.replace(" ", "") for h, _ in line["fields"]) == line["hex"]
+    assert lines[2]["bits"] == ["01 = 00000001. Bit 7 = 0: on. Bits 0-6 = 1: scene number."]
+    assert lines[4]["fields"][-2] == ["ff", "level 255 of 255 = 100%"]
     await log.async_stop()
+
+
+def test_sensor_data_is_split_into_blocks():
+    fields, bits = mesh._anatomy(site.AddressBook({}), bytes.fromhex("b901100420030e3f0b005d01d91600001f07015c"))
+    assert [h for h, _ in fields[4:]] == ["03", "0e", "3f 0b", "00 5d 01 d9", "16", "00 00", "1f 07", "01 5c"]
+    assert len(bits) == 4

@@ -129,8 +129,20 @@ class Mesh:
         out = []
         for offset, hexed in row.get("mesh", []):
             data = bytes.fromhex(hexed)
-            text, mine = _words(book, own, *parts(data))
-            out.append({"t": _shift(base, offset), "offset": offset, "hex": hexed, "text": text, "mine": mine})
+            to, command, payload = parts(data)
+            text, mine = _words(book, own, to, command, payload)
+            fields, bits = _anatomy(book, data)
+            out.append(
+                {
+                    "t": _shift(base, offset),
+                    "offset": offset,
+                    "hex": hexed,
+                    "text": text,
+                    "mine": mine,
+                    "fields": fields,
+                    "bits": bits,
+                }
+            )
         return out
 
 
@@ -161,5 +173,97 @@ def _words(book: site.AddressBook, own: set[int], to: int, command: int, payload
         name, lamps = book.scene(index)
         return f"Scene {name}{' off' if off else ''}{by}", bool(own & lamps)
     if command == CMD_SENSOR:
-        return f"Report from {book.target(to)}", mine
+        return f"Report from {book.sensor(to)}", mine
     return f"Message of unknown type 0x{command:04x}, address {to} ({book.target(to)})", mine
+
+
+_COMMANDS = {
+    CMD_BUTTON: "button",
+    CMD_SCENE: "scene",
+    CMD_ORDER: "on/off order",
+    CMD_LEVEL: "state and level report",
+    CMD_LEVEL_2: "state and level report",
+    CMD_SENSOR: "sensor data",
+}
+_PACKAGES = {1: "white balance", 3: "source", 6: "light level (lux)", 7: "window control", 16: "channel",
+             22: "battery", 24: "tilt"}
+
+
+def _anatomy(book: site.AddressBook, data: bytes) -> tuple[list[list[str]], list[str]]:
+    """A message byte by byte as [hex, meaning], and notes about the bytes that are read bit by bit."""
+    to, command, payload = parts(data)
+    fields = [
+        [f"{to:02x}", f"address {to}: {_address(book, to, command)}"],
+        [f"{data[1]:02x}", "version"],
+        [f"{data[2]:02x}", "message type" + (" (no reply wanted)" if data[2] == 0x10 else "")],
+        [data[3:5].hex(" "), f"command 0x{command:04x}: {_COMMANDS.get(command, 'meaning not known')}"],
+    ]
+    bits: list[str] = []
+    rest = payload
+
+    def take(count: int, meaning: str) -> None:
+        nonlocal rest
+        if rest:
+            fields.append([rest[:count].hex(" "), meaning])
+            rest = rest[count:]
+
+    def on_off() -> None:
+        if rest:
+            take(1, "state: " + ("on" if rest[0] else "off"))
+
+    if command == CMD_ORDER:
+        on_off()
+    elif command in (CMD_LEVEL, CMD_LEVEL_2):
+        on_off()
+        take(1, "fine part of the level (assumed, not used)")
+        if rest:
+            kept = "" if payload[0] else ", kept while off"
+            take(1, f"level {rest[0]} of 255 = {round(rest[0] * 100 / 255)}%{kept}")
+    elif command == CMD_BUTTON and len(payload) >= 2:
+        take(1, f"the button's device: address {payload[0]}")
+        take(1, f"input number {payload[1]} ({book.button(payload[0], payload[1])})")
+        if len(payload) >= 5:
+            take(len(rest) - 1, "extra bytes from a wireless button (maybe battery)")
+        if rest:
+            take(1, "released" if rest[0] == 0 else "pressed")
+    elif command == CMD_SCENE and payload:
+        scene, off = payload[0] & 0x7F, bool(payload[0] & 0x80)
+        bits.append(
+            f"{payload[0]:02x} = {payload[0]:08b}. Bit 7 = {int(off)}: {'off' if off else 'on'}. "
+            f"Bits 0-6 = {scene}: scene number."
+        )
+        take(1, f"scene byte: {book.scene(scene)[0]}, {'off' if off else 'on'}")
+        if to == 2 and len(payload) >= 4:
+            take(2, "unknown")
+            started = {1: "an input", 2: "a schedule"}.get(rest[0], "not known") if rest else ""
+            take(1, f"started by: {started}")
+    elif command == CMD_SENSOR:
+        while rest:
+            head = rest[0]
+            kind, start = head & 0x0F, 1
+            if kind == 0x0F and len(rest) > 1:
+                kind, start = 0x0F + rest[1], 2
+            size = ((head >> 4) & 0x7) + 1
+            value = rest[start : start + size]
+            if len(value) < size:
+                break
+            name = _PACKAGES.get(kind, "meaning not known")
+            bits.append(
+                f"{head:02x} = {head:08b}. Bit 7 = {head >> 7}: flag. Bits 4-6 = {size - 1}: {size} data byte(s). "
+                f"Bits 0-3 = {head & 0x0F}: " + (f"type {kind}." if start == 1 else f"type is 15 + next byte = {kind}.")
+            )
+            take(start, f"header of a data block, type {kind}: {name}")
+            take(size, f"{name}: value {int.from_bytes(value, 'big')}")
+    if rest:
+        fields.append([rest.hex(" "), "meaning not known"])
+    return fields, bits
+
+
+def _address(book: site.AddressBook, to: int, command: int) -> str:
+    if command == CMD_BUTTON and to == 0:
+        return "used by all button messages"
+    if command == CMD_SCENE and to in (0, 2):
+        return "used by scene messages"
+    if command == CMD_SENSOR:
+        return book.sensor(to)
+    return "everyone" if to == 0 else book.target(to)

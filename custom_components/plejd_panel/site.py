@@ -203,7 +203,7 @@ class AddressBook:
     def target(self, address: int) -> str:
         lamps = [uid for uid, listed in self.groups.items() if address in listed]
         if address in self.inputs and (len(lamps) != 1 or lamps[0] != self.outputs.get(address)):
-            return f"the group of {self._name(self.inputs[address])} ({len(lamps)} lights)"
+            return f"the group of {self._name(self.inputs[address])} ({len(lamps)} light{'' if len(lamps) == 1 else 's'})"
         if address in self.outputs:
             return self._name(self.outputs[address])
         if address in self.rooms:
@@ -211,6 +211,10 @@ class AddressBook:
         if address in self.inputs:
             return self._name(self.inputs[address])
         return f"group {address} ({len(lamps)} lights)" if lamps else f"address {address}"
+
+    def sensor(self, address: int) -> str:
+        """The sender of sensor data: the sensor's input rather than the lamps listening to it."""
+        return self._name(self.inputs[address]) if address in self.inputs else self.target(address)
 
     def button(self, device_address: int, number: int) -> str:
         if found := self.buttons.get((device_address, number)):
