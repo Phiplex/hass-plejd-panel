@@ -17,6 +17,9 @@ DATA_ACTIVITY = f"{DOMAIN}_activity"
 BUTTON_TOGGLE = "Toggle"  # switch without fixed positions: every flip (press and release) toggles
 BUTTON_ON_OFF = "WatchDog"  # switch with fixed positions: press is on, release is off
 
+# The longest a spring push button is expected to be held. A later release belongs to a press that was not seen.
+HELD_MAX = 30.0
+
 # Log storage
 RETENTION = timedelta(days=30)
 MAX_ENTRIES = 50000

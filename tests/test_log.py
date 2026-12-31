@@ -258,7 +258,7 @@ async def test_trigger_timer_margin(hass, freezer, timeout, elapsed, labelled):
     ("button_type", "expected"),
     [
         # the lamp goes on after the press, off after the release, then on after another release
-        ("PushButton", ["plejd_input", "external", "external"]),
+        ("PushButton", ["plejd_input", "external", "plejd_input"]),
         ("Toggle", ["plejd_input", "plejd_input", "plejd_input"]),
         ("WatchDog", ["plejd_input", "plejd_input", "external"]),
     ],
@@ -283,6 +283,8 @@ async def test_input_types(hass, freezer, button_type, expected):
     assert [e["source"]["kind"] for e in log.entries] == expected, log.entries
     if button_type != "PushButton":
         assert log.entries[1]["source"]["name"].endswith("released")
+    else:
+        assert log.entries[2]["source"]["name"].endswith("(press message missed)")
     await log.async_stop()
 
 
@@ -492,3 +494,14 @@ def test_names_from_site_data_include_the_room():
     book.add({"devices": [{"deviceId": "D", "title": "Lamp", "roomId": "r"}], "rooms": [{"roomId": "r", "title": "Hall"}],
               "outputAddress": {"D": {"0": 7}}})
     assert book.target(7) == "Lamp · Hall"
+
+
+async def test_missed_press_is_credited_from_the_release(hass, freezer):
+    log, ids, button, _, mesh = await _linked(hass, freezer)
+    await fire(hass, button, "release")  # the press never arrived
+    await mesh("1a0110009701")
+    await wait(hass, freezer, 1)
+    lamp(hass, ids["a"], 100); await hass.async_block_till_done()
+    lamp(hass, ids["c"], 100); await hass.async_block_till_done()  # not on this button
+    assert by_lamp(log, ids) == [("a", "on", "plejd_input"), ("c", "on", "external")]
+    await log.async_stop()

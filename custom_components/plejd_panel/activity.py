@@ -28,11 +28,12 @@ from .const import (
     CAUSE_WINDOW,
     CONNECT_SETTLE,
     DIM_SETTLE,
+    HELD_MAX,
     IGNORED_STATES,
     LAMP_DOMAINS,
     LINKED_BUTTON_WINDOW,
-    MESH_AFTER,
     MAX_EVENT_AGE,
+    MESH_AFTER,
     MOTION_COOLDOWN,
     MOTION_WINDOW,
     SCENE_WINDOW,
@@ -59,6 +60,7 @@ class PlejdActivityLog:
         self._started = 0.0
         self._online: dict[str, float] = {}  # lamps that recently (re)connected: entity_id -> when
         self._switched_on: dict[str, tuple[float, dict[str, Any]]] = {}  # entity_id -> when, its "on" row
+        self._pressed: dict[str, float] = {}  # input unique_id -> when, a press still waiting for its release
 
     @property
     def entries(self) -> list[dict[str, Any]]:
@@ -247,13 +249,24 @@ class PlejdActivityLog:
         """A Plejd input was pressed or released. What that switches depends on how the input is set up."""
         kind = site.button_type(self.hass, reg.unique_id)
         released = event_type == "release"
-        if released and kind not in (BUTTON_TOGGLE, BUTTON_ON_OFF):
-            return  # a spring push button switches on the press only
+        missed = False
+        if kind not in (BUTTON_TOGGLE, BUTTON_ON_OFF):
+            # A spring push button switches on the press only. A release without a press means the press
+            # happened but its message was lost, so the release stands in for it.
+            if not released:
+                self._pressed[reg.unique_id] = time.monotonic()
+            else:
+                pressed = self._pressed.pop(reg.unique_id, None)
+                if pressed is not None and time.monotonic() - pressed <= HELD_MAX:
+                    return
+                released, missed = False, True
         want = None
         if kind == BUTTON_ON_OFF:
             want = "off" if released else "on"
         if released:
             name = f"{name.removesuffix(' pressed')} released"
+        if missed:
+            name = f"{name} (press message missed)"
         limits: dict[str, Any] = {"want": want}
         if link := site.button_link(self.hass, reg.unique_id):
             address, outputs = link

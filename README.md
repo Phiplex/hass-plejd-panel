@@ -25,7 +25,7 @@ it came from:
 | Outside Home Assistant | Nothing above fits (Plejd app, a lamp's own switch) |
 
 - **Input types** (the input's button setting in the Plejd app):
-  spring push button: the press; standard switch: press and release; on/off switch: press explains "on",
+  spring push button: the press (or the release, if the press message was missed); standard switch: press and release; on/off switch: press explains "on",
   release explains "off".
   A button message arriving just after the change (within 0.3 s) is matched too.
 - **Which lamps a button can explain:** those listening to its group in the site data, and no others. Their change
@@ -82,6 +82,7 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **1.3.4** A spring push button's release without a press counts as a press whose message was lost.
 - **1.3.3** Names in the mesh messages include the room.
 - **1.3.2** The full level is shown inside the byte drawing, under the two level bytes. The drawing is used
   whenever it fits the screen. `0x002b` and replies to read requests are labelled. "0x" no longer shows as "0×".
