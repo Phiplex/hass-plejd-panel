@@ -193,12 +193,18 @@ class PlejdActivityLog:
         for row in reversed(self.entries):
             if row["t"] == t and row["entity_id"] == entity_id and "mesh" in row:
                 names = {}
+
+                def named(entry: er.RegistryEntry, name: str) -> str:
+                    """With the room, since two rooms can have lamps of the same name."""
+                    room = room_name(self.hass, entry)
+                    return f"{name} · {room}" if room else name
+
                 for entry in er.async_get(self.hass).entities.values():
                     if entry.platform == "plejd" and (state := self.hass.states.get(entry.entity_id)):
                         if entry.domain in LAMP_DOMAINS:
-                            names[entry.unique_id] = friendly_name(state)
+                            names[entry.unique_id] = named(entry, friendly_name(state))
                         elif entry.unique_id.endswith(":press"):
-                            names[entry.unique_id.removesuffix(":press")] = friendly_name(state).removesuffix(" pressed")
+                            names[entry.unique_id.removesuffix(":press")] = named(entry, friendly_name(state).removesuffix(" pressed"))
                 return self.mesh.describe(row, names)
         return []
 

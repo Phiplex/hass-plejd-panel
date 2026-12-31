@@ -1,5 +1,6 @@
 import json, types
 import pytest
+from homeassistant.helpers import area_registry as ar
 from datetime import timedelta
 from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
@@ -446,6 +447,11 @@ async def test_outside_row_keeps_messages_in_words(hass, freezer, hass_ws_client
     await client.send_json_auto_id({"type": "plejd_panel/activity/mesh", "t": row["t"], "entity_id": row["entity_id"]})
     assert len((await client.receive_json())["result"]["messages"]) == 5
     lines = log.messages(row["t"], row["entity_id"])
+    reg = er.async_get(hass)
+    area = ar.async_get(hass).async_create("Hall")
+    reg.async_update_entity(ids["c"], area_id=area.id)
+    assert log.messages(row["t"], row["entity_id"])[3]["text"] == "Order to light.c · Hall: on"
+    reg.async_update_entity(ids["c"], area_id=None)
     assert [(x["text"], x["mine"]) for x in lines] == [
         ("Wall input 1 pressed", False),
         ("Order to the group of Wall input 1 (2 lights): off", False),
@@ -479,3 +485,10 @@ def test_read_reply_and_fault_flags_are_labelled():
     assert fields[2] == ["03", "message type: reply to a read request"]
     text, _ = mesh._words(book, set(), *mesh.parts(bytes.fromhex("000110002b")))
     assert text == "Fault flags, address 0 (0x002b, name from another project, not confirmed)"
+
+
+def test_names_from_site_data_include_the_room():
+    book = site.AddressBook({})
+    book.add({"devices": [{"deviceId": "D", "title": "Lamp", "roomId": "r"}], "rooms": [{"roomId": "r", "title": "Hall"}],
+              "outputAddress": {"D": {"0": 7}}})
+    assert book.target(7) == "Lamp · Hall"

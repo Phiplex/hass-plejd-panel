@@ -82,6 +82,7 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **1.3.3** Names in the mesh messages include the room.
 - **1.3.2** The full level is shown inside the byte drawing, under the two level bytes. The drawing is used
   whenever it fits the screen. `0x002b` and replies to read requests are labelled. "0x" no longer shows as "0×".
 - **1.3.1** Clearer names for the two level bytes, and the full level in the byte view.

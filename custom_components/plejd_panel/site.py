@@ -156,6 +156,7 @@ class AddressBook:
         self.buttons: dict[tuple[int, int], tuple[str, int | None]] = {}  # (device address, input) -> uid, group
         self.rooms: dict[int, str] = {}
         self.titles: dict[str, str] = {}  # deviceId -> title
+        self.homes: dict[str, str] = {}  # deviceId -> Plejd room
         self.scenes: dict[int, tuple[str, set[int]]] = {}  # scene index -> name, addresses of its lamps
 
     def add(self, raw: dict[str, Any]) -> None:
@@ -176,6 +177,9 @@ class AddressBook:
                 if group is not None:
                     self.inputs[group] = uid
         titles = {r.get("roomId"): r.get("title") for r in raw.get("rooms") or []}
+        for device in raw.get("devices") or []:
+            if room := titles.get(device.get("roomId")):
+                self.homes[device["deviceId"]] = room
         for room_id, address in (raw.get("roomAddress") or {}).items():
             self.rooms[address] = titles.get(room_id) or "?"
         for scene in raw.get("scenes") or []:
@@ -195,7 +199,9 @@ class AddressBook:
             return self.names[uid]
         device_id, kind, number = uid.split(":")
         title = self.titles.get(device_id) or "unnamed device"
-        return f"{title} input {int(number) + 1}" if kind == "I" else title
+        name = f"{title} input {int(number) + 1}" if kind == "I" else title
+        room = self.homes.get(device_id)
+        return f"{name} · {room}" if room else name
 
     def listens(self, uid: str) -> set[int]:
         return self.groups.get(uid, set())
