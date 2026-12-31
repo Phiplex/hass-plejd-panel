@@ -22,6 +22,8 @@ from homeassistant.util import dt as dt_util
 from . import site
 from .causes import Causes, Motion
 from .const import (
+    BUTTON_ON_OFF,
+    BUTTON_TOGGLE,
     CAUSE_WINDOW,
     CONNECT_SETTLE,
     DIM_SETTLE,
@@ -181,12 +183,25 @@ class PlejdActivityLog:
             return
         name = friendly_name(new)
         event_type = new.attributes.get("event_type")
-        if event_type == "press":
-            self.causes.note_report({"kind": "plejd_input", "name": name})
+        if event_type in ("press", "release"):
+            self._on_button(reg, name, event_type)
         elif event_type == "activated":
             self.scenes.activated((reg.original_name or name).removesuffix(" activated"), reg)
         elif event_type == "deactivated":
             self.scenes.deactivated((reg.original_name or name).removesuffix(" deactivated"), reg)
+
+    def _on_button(self, reg: er.RegistryEntry, name: str, event_type: str) -> None:
+        """A Plejd input was pressed or released. What that switches depends on how the input is set up."""
+        kind = site.button_type(self.hass, reg.unique_id)
+        released = event_type == "release"
+        if released and kind not in (BUTTON_TOGGLE, BUTTON_ON_OFF):
+            return  # a spring push button switches on the press only
+        want = None
+        if kind == BUTTON_ON_OFF:
+            want = "off" if released else "on"
+        if released:
+            name = f"{name.removesuffix(' pressed')} released"
+        self.causes.note_report({"kind": "plejd_input", "name": name}, want=want)
 
     def _on_motion(self, old: State, new: State) -> None:
         """A Plejd motion sensor went on or off."""

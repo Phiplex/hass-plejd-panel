@@ -12,6 +12,11 @@ CONF_FADE_END_ONLY = "fade_end_only"  # a schedule fade gives one row per lamp, 
 
 DATA_ACTIVITY = f"{DOMAIN}_activity"
 
+# How an input is set up in the Plejd app (inputSettings.buttonType; "Knappinställning" in Swedish).
+# Anything else is treated as a spring push button: only the press switches.
+BUTTON_TOGGLE = "Toggle"  # switch without fixed positions: every flip (press and release) toggles
+BUTTON_ON_OFF = "WatchDog"  # switch with fixed positions: press is on, release is off
+
 # Log storage
 RETENTION = timedelta(days=30)
 MAX_ENTRIES = 50000

@@ -250,3 +250,35 @@ async def test_trigger_timer_margin(hass, freezer, timeout, elapsed, labelled):
     await hass.async_block_till_done()
     assert (log.entries[-1]["source"]["kind"] == "trigger_nomotion") is labelled
     await log.async_stop()
+
+
+@pytest.mark.parametrize(
+    ("button_type", "expected"),
+    [
+        # the lamp goes on after the press, off after the release, then on after another release
+        ("PushButton", ["plejd_input", "external", "external"]),
+        ("Toggle", ["plejd_input", "plejd_input", "plejd_input"]),
+        ("WatchDog", ["plejd_input", "plejd_input", "external"]),
+    ],
+)
+async def test_input_types(hass, freezer, button_type, expected):
+    await wait(hass, freezer, 100)
+    log, ids, _on, _off = await setup(hass)
+    hass.data["plejd"]["x"].manager.cloud._details_raw["inputSettings"] = [
+        {"deviceId": "wall", "input": 0, "buttonType": button_type}
+    ]
+    button = er.async_get(hass).async_get_or_create("event", "plejd", "wall:I:0:press", suggested_object_id="wall").entity_id
+    hass.states.async_set(button, "unknown")
+    await wait(hass, freezer, 70)  # past the start-up quiet period
+    for kind, pct in (("press", 100), ("release", None), ("release", 100)):
+        await wait(hass, freezer, 6)
+        await fire(hass, button, kind)
+        await wait(hass, freezer, 0.1)
+        lamp(hass, ids["golv"], pct)
+        await hass.async_block_till_done()
+        if pct and kind == "release":
+            break
+    assert [e["source"]["kind"] for e in log.entries] == expected, log.entries
+    if button_type != "PushButton":
+        assert log.entries[1]["source"]["name"].endswith("released")
+    await log.async_stop()

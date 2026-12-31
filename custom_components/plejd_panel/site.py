@@ -95,6 +95,19 @@ def motion_timers(hass: HomeAssistant, unique_id: str) -> list[Timer]:
     return timers
 
 
+def button_type(hass: HomeAssistant, unique_id: str) -> str:
+    """The type of the input behind a button event ("<deviceId>:I:<input>:press"), "" if unknown."""
+    try:
+        device_id, _, number, *_ = unique_id.split(":")
+        for raw in _raw_sites(hass):
+            for setting in raw["inputSettings"]:
+                if setting.get("deviceId") == device_id and setting.get("input") == int(number):
+                    return str(setting.get("buttonType") or "")
+    except _SHAPE_ERRORS:
+        return ""
+    return ""
+
+
 def sensor_outputs(hass: HomeAssistant, unique_id: str) -> set[str]:
     """The outputs a Plejd motion sensor controls: those listing its mesh address among their groups."""
     outputs: set[str] = set()

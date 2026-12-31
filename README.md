@@ -18,12 +18,15 @@ it came from:
 | Source | How it is known |
 | --- | --- |
 | A person, automation, script | Home Assistant's own record |
-| Switch or remote (likely) | A button press within 3 s |
+| Switch or remote (likely) | A button press (for switches also the release) within 3 s, see below |
 | Plejd scene / schedule (on, off, night mode start, night mode end) | The scene event and the site data |
 | Motion / No motion (likely) | A Plejd motion sensor, and the lamp's timer in the site data |
 | A trigger from outside Plejd | The `plejd_panel.trigger` action |
 | Outside Home Assistant | Nothing above fits (Plejd app, a lamp's own switch) |
 
+- **Input types** (the input's button setting in the Plejd app):
+  spring push button: the press; standard switch: press and release; on/off switch: press explains "on",
+  release explains "off".
 - **Scene check:** 20 s after a scene or schedule (plus its fade time) a row says "check: N of M as expected" and
   names lamps that differ, in on/off and dim level.
 - **Fade time (dimtid):** dimmable lamps get their on/off row and one dim row. Configure > "Schedule fade: log only
