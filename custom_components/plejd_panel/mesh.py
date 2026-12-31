@@ -215,10 +215,13 @@ def _anatomy(book: site.AddressBook, data: bytes) -> tuple[list[list[str]], list
         on_off()
     elif command in (CMD_LEVEL, CMD_LEVEL_2):
         on_off()
-        take(1, "fine part of the level (assumed, not used)")
+        take(1, "decimals of the level (not used by Home Assistant)")
         if rest:
             kept = "" if payload[0] else ", kept while off"
-            take(1, f"level {rest[0]} of 255 = {round(rest[0] * 100 / 255)}%{kept}")
+            take(1, f"level, main part: {rest[0]} of 255 = {round(rest[0] * 100 / 255)}%{kept}")
+        if len(payload) >= 3:
+            level = int.from_bytes(payload[1:3], "little")  # low byte first
+            bits.append(f"With decimals: 0x{level:04x} = {level} of 65535 = {level * 100 / 65535:.2f}%")
     elif command == CMD_BUTTON and len(payload) >= 2:
         take(1, f"the button's device: address {payload[0]}")
         take(1, f"input number {payload[1]} ({book.button(payload[0], payload[1])})")

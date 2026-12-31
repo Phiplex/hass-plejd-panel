@@ -82,6 +82,7 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **1.3.1** Clearer names for the two level bytes, and the full level in the byte view.
 - **1.3.0** Tap a mesh message to see what each byte means. Sensor reports name the sensor.
 - **1.2.0** A button press explains only the lamps it controls, also when they report late. "Outside Home Assistant"
   rows open to show the mesh messages around them in words.
