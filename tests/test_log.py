@@ -455,7 +455,7 @@ async def test_outside_row_keeps_messages_in_words(hass, freezer, hass_ws_client
     ], lines
     assert lines[0]["offset"] == -5.0
     for line in lines:  # the byte view covers every byte of the message, in order
-        assert "".join(h.replace(" ", "") for h, _ in line["fields"]) == line["hex"]
+        assert "".join(h.replace(" ", "") for h, *_ in line["fields"]) == line["hex"]
     assert lines[2]["bits"] == ["01 = 00000001. Bit 7 = 0: on. Bits 0-6 = 1: scene number."]
     assert lines[4]["fields"][-2] == ["ff", "level, main part: 255 of 255 = 100%"]
     await log.async_stop()
@@ -469,5 +469,5 @@ def test_sensor_data_is_split_into_blocks():
 
 def test_level_bytes_are_one_number_low_byte_first():
     fields, bits = mesh._anatomy(site.AddressBook({}), bytes.fromhex("250110009801242500"))
-    assert [h for h, _ in fields[5:7]] == ["24", "25"]
-    assert bits == ["With decimals: 0x2524 = 9508 of 65535 = 14.51%"]
+    assert [f[0] for f in fields[5:7]] == ["24", "25"]
+    assert fields[5][2] == "With decimals: 0x2524 = 9508 of 65535 = 14.51%" and bits == []

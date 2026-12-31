@@ -24937,7 +24937,7 @@ function Au({ hass: e }) {
 		for (let [hex] of fields) at.push(col), col += hex.length + 3;
 		if (col > 45) {
 			let w = Math.max(...fields.map(([hex]) => hex.length));
-			return fields.map(([hex, meaning]) => `${hex.padEnd(w)}  ${meaning}`).join("\n");
+			return fields.map(([hex, meaning, note]) => `${hex.padEnd(w)}  ${meaning}` + (note ? `\n${" ".repeat(w + 2)}${note}` : "")).join("\n");
 		}
 		let bars = (n) => {
 			let line = "";
@@ -24945,7 +24945,10 @@ function Au({ hass: e }) {
 			return line;
 		};
 		let lines = [fields.map(([hex]) => hex).join("   "), bars(fields.length)];
-		for (let i = fields.length - 1; i >= 0; i--) lines.push((bars(i).padEnd(at[i]) + "+").padEnd(col, "-") + " " + fields[i][1]);
+		for (let i = fields.length - 1; i >= 0; i--) {
+			lines.push((bars(i).padEnd(at[i]) + "+").padEnd(col, "-") + " " + fields[i][1]);
+			fields[i][2] && lines.push(bars(i).padEnd(at[i] + 2) + fields[i][2]);
+		}
 		return lines.join("\n");
 	};
 	let plejdToggle = (row) => {
@@ -25231,7 +25234,10 @@ function Au({ hass: e }) {
 						}), plejdByte === `${plejdOpen}|${i}` && /* @__PURE__ */ (0, $.jsxs)("div", {
 							className: "bytes",
 							children: [
-								/* @__PURE__ */ (0, $.jsx)("pre", { children: plejdTree(m.fields) }),
+								/* @__PURE__ */ (0, $.jsx)("pre", {
+									style: { whiteSpace: plejdTree(m.fields).includes("+-") ? "pre" : "pre-wrap" },
+									children: plejdTree(m.fields)
+								}),
 								m.bits.map((b, n) => /* @__PURE__ */ (0, $.jsx)("p", { children: b }, n))
 							]
 						})] }, i))
