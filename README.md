@@ -27,6 +27,7 @@ it came from:
 - **Input types** (the input's button setting in the Plejd app):
   spring push button: the press; standard switch: press and release; on/off switch: press explains "on",
   release explains "off".
+  A button message arriving just after the change (within 0.3 s) is matched too.
 - **Scene check:** 20 s after a scene or schedule (plus its fade time) a row says "check: N of M as expected" and
   names lamps that differ, in on/off and dim level.
 - **Fade time (dimtid):** dimmable lamps get their on/off row and one dim row. Configure > "Schedule fade: log only

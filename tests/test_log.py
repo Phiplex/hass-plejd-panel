@@ -137,6 +137,7 @@ async def test_interrupted(hass, freezer):
     await hass.async_block_till_done()
     lamp(hass, ids["b"], 80, ctx)
     # c: button press with a level going the wrong way
+    await wait(hass, freezer, 1)  # a press right after a's change would be taken as its cause
     btn = er.async_get(hass).async_get_or_create("event", "plejd", "btn:B:0", suggested_object_id="btn")
     hass.states.async_set(btn.entity_id, "unknown")
     await fire(hass, btn.entity_id, "press")
@@ -281,4 +282,56 @@ async def test_input_types(hass, freezer, button_type, expected):
     assert [e["source"]["kind"] for e in log.entries] == expected, log.entries
     if button_type != "PushButton":
         assert log.entries[1]["source"]["name"].endswith("released")
+    await log.async_stop()
+
+
+async def _switch(hass, freezer, button_type):
+    await wait(hass, freezer, 100)
+    log, ids, _on, _off = await setup(hass)
+    hass.data["plejd"]["x"].manager.cloud._details_raw["inputSettings"] = [
+        {"deviceId": "wall", "input": 0, "buttonType": button_type}
+    ]
+    button = er.async_get(hass).async_get_or_create("event", "plejd", "wall:I:0:press", suggested_object_id="wall").entity_id
+    hass.states.async_set(button, "unknown")
+    await wait(hass, freezer, 70)  # past the start-up quiet period
+
+    async def step(after, what):
+        await wait(hass, freezer, after)
+        if what in ("press", "release"):
+            await fire(hass, button, what)
+        else:
+            lamp(hass, ids["golv"], 15 if what == "on" else None)
+            await hass.async_block_till_done()
+
+    return log, step
+
+
+def sources(log):
+    return [(e["state"], e["source"]["kind"], e["source"].get("name", "").split()[-1:]) for e in log.entries]
+
+
+async def test_message_after_change_replayed(hass, freezer):
+    """A standard switch as captured 2026-12-31 03:00:34-37: the second change got no message of its own."""
+    log, step = await _switch(hass, freezer, "Toggle")
+    for after, what in ((0, "on"), (0.1, "release"), (0.1, "off"), (0.54, "on"), (0.1, "release"), (1.8, "off"), (0.1, "press")):
+        await step(after, what)
+    assert sources(log) == [
+        ("on", "plejd_input", ["released"]),
+        ("off", "external", []),
+        ("on", "plejd_input", ["released"]),
+        ("off", "plejd_input", [log.entries[-1]["source"]["name"].split()[-1]]),
+    ], log.entries
+    assert not log.entries[-1]["source"]["name"].endswith("released")
+    await log.async_stop()
+
+
+async def test_on_off_switch_late_message(hass, freezer):
+    log, step = await _switch(hass, freezer, "WatchDog")
+    for after, what in ((0, "on"), (0.1, "press"), (5.5, "release"), (0.15, "off")):
+        await step(after, what)
+    assert [s[1] for s in sources(log)] == ["plejd_input", "plejd_input"], log.entries
+    # a message well after an unexplained change does not claim it
+    await step(10, "on")
+    await step(2, "press")
+    assert log.entries[-1]["source"]["kind"] == "external"
     await log.async_stop()

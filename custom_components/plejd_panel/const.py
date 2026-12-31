@@ -24,6 +24,8 @@ MAX_ENTRIES = 50000
 # How long after something happened a lamp change is still credited to it (seconds).
 # Lamps report their new state one by one over the mesh, so the reports after one command can be spread out.
 TRIGGER_WINDOW = 3.0  # button press
+# The switching command can reach Home Assistant before the button message that belongs to it (seen: 0.1 s).
+LATE_BUTTON_WINDOW = 0.3
 SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
 UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
 MOTION_WINDOW = 10.0  # lamps of the motion sensor

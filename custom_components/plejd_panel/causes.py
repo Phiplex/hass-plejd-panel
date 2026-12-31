@@ -24,6 +24,7 @@ from . import site
 from .const import (
     CAUSE_WINDOW,
     DOMAIN,
+    LATE_BUTTON_WINDOW,
     LEVEL_TOLERANCE,
     NO_MOTION_TOLERANCE,
     SCENE_WINDOW,
@@ -140,10 +141,34 @@ class Causes:
 
     # ---- Plejd reports ------------------------------------------------------------------------
 
-    def note_report(self, source: dict[str, Any], *, window: float = TRIGGER_WINDOW, **limits: Any) -> None:
+    def note_report(self, source: dict[str, Any], *, window: float = TRIGGER_WINDOW, **limits: Any) -> Cue:
         now = time.monotonic()
         self._reports = [c for c in self._reports if now - c.time <= SCENE_WINDOW][-20:]
-        self._reports.append(Cue(now, source, window, **limits))
+        cue = Cue(now, source, window, **limits)
+        self._reports.append(cue)
+        return cue
+
+    def late_report(self, cue: Cue, recent) -> bool:
+        """Give a button message to unexplained changes reported just before it. True if a row changed."""
+        now = time.monotonic()
+        seen: set[str] = set()
+        changed = False
+        for when, entry in reversed(recent):
+            if now - when > LATE_BUTTON_WINDOW:
+                break
+            entity_id = entry["entity_id"]
+            # Only the newest change of each lamp.
+            if entity_id in seen or str(entry["state"]).startswith("check:"):
+                continue
+            seen.add(entity_id)
+            if entry["type"] != "state" or entry["source"].get("kind") != "external":
+                continue
+            if cue.want and entry["state"] != cue.want:
+                continue
+            entry["source"] = dict(cue.source)
+            cue.used.add(entity_id)  # this message is spent for the lamp: its next change has another cause
+            changed = True
+        return changed
 
     def take_press(self) -> dict[str, Any] | None:
         """A button pressed just before a scene is most likely what started it: use it up and return it."""

@@ -201,7 +201,9 @@ class PlejdActivityLog:
             want = "off" if released else "on"
         if released:
             name = f"{name.removesuffix(' pressed')} released"
-        self.causes.note_report({"kind": "plejd_input", "name": name}, want=want)
+        cue = self.causes.note_report({"kind": "plejd_input", "name": name}, want=want)
+        if self.causes.late_report(cue, self.journal.recent):
+            self.journal.save()
 
     def _on_motion(self, old: State, new: State) -> None:
         """A Plejd motion sensor went on or off."""
