@@ -6,7 +6,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from . import api, journal, nightwatch, room_ws
-from .activity import PlejdActivityLog
+from .activity import PlejdActivityLog, motion_store
 from .const import DATA_ACTIVITY, DOMAIN
 from .panel import async_register_panel, async_unregister_panel
 
@@ -37,3 +37,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete a removed entry's log and alert settings."""
     await journal.async_remove_store(hass, entry.entry_id)
     await nightwatch.async_remove_store(hass, entry.entry_id)
+    await motion_store(hass, entry.entry_id).async_remove()

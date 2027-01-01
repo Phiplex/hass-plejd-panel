@@ -40,7 +40,9 @@ MESH_KEEP = 60.0  # how long a message is held in memory
 MESH_ORDER_EARLY = 0.5  # an order can arrive this long before the button message it belongs to
 SCENE_WINDOW = 15.0  # lamps that are known to be in the scene or schedule
 UNKNOWN_SCENE_WINDOW = 12.0  # the scene's lamps are not known
-MOTION_WINDOW = 10.0  # lamps of the motion sensor
+MOTION_WINDOW = 15.0  # lamps of the motion sensor (seen: a lamp's report 11 s after the sensor's message)
+# The last motion is forgotten after this long; no Plejd timer is close to it.
+MOTION_KEEP = timedelta(hours=24)
 # How far a plejd_panel.trigger call and a lamp's report may be apart, in either order. A system outside Home
 # Assistant (HomeKit) switches the lamp and tells us by separate routes, so either one can arrive first.
 CAUSE_WINDOW = 10.0

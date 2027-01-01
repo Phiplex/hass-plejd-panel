@@ -505,3 +505,67 @@ async def test_missed_press_is_credited_from_the_release(hass, freezer):
     lamp(hass, ids["c"], 100); await hass.async_block_till_done()  # not on this button
     assert by_lamp(log, ids) == [("a", "on", "plejd_input"), ("c", "on", "external")]
     await log.async_stop()
+
+
+# ---- motion read from the sensor's messages ------------------------------------------------------
+
+MOTION = bytes.fromhex("ad0110042003031f0700b10f08460601")  # address 173, as captured 2027-01-01
+
+
+async def _motion(hass, freezer):
+    await wait(hass, freezer, 100)
+    log, ids, _on, _off = await setup(hass)
+    raw = hass.data["plejd"]["x"].manager.cloud._details_raw
+    raw["inputAddress"] = {"pir": {"0": 173}}
+    raw["outputGroups"] = {"golv": {"0": [173]}}
+    raw["outputSettings"] = [
+        {"deviceId": "golv", "output": 0, "proximityTimer": {"dayMode": {"active": True, "timeout": 600}}}
+    ]
+    sensor = er.async_get(hass).async_get_or_create("binary_sensor", "plejd", "pir:M:0", suggested_object_id="pir").entity_id
+    hass.states.async_set(sensor, "off", {"device_class": "motion"})
+    await wait(hass, freezer, 70)  # past the start-up quiet period
+
+    async def switch(after, pct):
+        await wait(hass, freezer, after)
+        lamp(hass, ids["golv"], pct)
+        await hass.async_block_till_done()
+
+    return log, sensor, switch
+
+
+def kinds(log):
+    return [e["source"]["kind"] for e in log.entries]
+
+
+async def test_motion_message(hass, freezer):
+    log, sensor, switch = await _motion(hass, freezer)
+    log.mesh.note(MOTION)
+    hass.states.async_set(sensor, "on", {"device_class": "motion"})
+    await switch(11, 100)  # later than the 10 s of before
+    assert kinds(log) == ["plejd_motion"], log.entries
+    await switch(5, None)  # switched off by something else
+    await wait(hass, freezer, 20)
+    log.mesh.note(MOTION)  # Home Assistant still shows motion from the first message
+    await switch(1, 100)
+    assert kinds(log) == ["plejd_motion", "external", "plejd_motion"], log.entries
+    await wait(hass, freezer, 20)
+    log.mesh.note(MOTION)
+    await switch(1, 50)  # a dim while someone moves about is not the motion's
+    assert kinds(log)[-1] == "external", log.entries
+    # the timer counts from the last message, although Home Assistant has not yet said "off"
+    await switch(600, None)
+    assert kinds(log)[-1] == "plejd_nomotion", log.entries
+    await log.async_stop()
+
+
+async def test_motion_remembered_after_restart(hass, freezer):
+    log, _sensor, switch = await _motion(hass, freezer)
+    log.mesh.note(MOTION)
+    await switch(1, 100)
+    await log.async_stop()
+    again = activity.PlejdActivityLog(hass, hass.config_entries.async_entries("plejd_panel")[0])
+    await again.async_load()
+    again.async_start()
+    await switch(599, None)
+    assert kinds(again)[-1] == "plejd_nomotion", again.entries
+    await again.async_stop()

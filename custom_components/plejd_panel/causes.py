@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -27,6 +28,7 @@ from .const import (
     LATE_BUTTON_WINDOW,
     LEVEL_TOLERANCE,
     LINKED_BUTTON_WINDOW,
+    MOTION_KEEP,
     NO_MOTION_TOLERANCE,
     SCENE_WINDOW,
     SHORT_TIMER,
@@ -57,6 +59,7 @@ class Cue:
     at: str = field(default_factory=lambda: dt_util.utcnow().isoformat())
     used: set[str] = field(default_factory=set)  # lamps already credited: a later change has another cause
     address: int | None = None  # a button's group address: its order on the mesh says on or off
+    repeat: bool = False  # motion that goes on: it can have switched a lamp on, but not dimmed it
 
     def fresh(self, now: float) -> bool:
         return now - self.time <= self.window
@@ -103,6 +106,7 @@ class Causes:
         self._reports: list[Cue] = []  # Plejd button, motion and scene reports
         self._triggers: list[Cue] = []  # plejd_panel.trigger calls
         self._motion: dict[Any, Motion] = {}  # sensor entity or trigger -> its last motion
+        self.motion_changed: Callable[[], None] | None = None  # so that it can be saved
 
     # ---- Home Assistant -----------------------------------------------------------------------
 
@@ -155,6 +159,14 @@ class Causes:
         self._reports.append(cue)
         return cue
 
+    def note_motion_report(self, source: dict[str, Any], **limits: Any) -> None:
+        """A report of motion takes the place of the sensor's earlier one, so that repeats do not fill the list."""
+        name = source.get("name")
+        self._reports = [
+            c for c in self._reports if c.source["kind"] != "plejd_motion" or c.source.get("name") != name
+        ]
+        self.note_report(source, **limits)
+
     def late_report(self, cue: Cue, recent) -> bool:
         """Give a button message to unexplained changes reported just before it. True if a row changed."""
         now = time.monotonic()
@@ -188,11 +200,16 @@ class Causes:
                 return cue.source
         return None
 
-    def _claim_report(self, state: State, since: float | None = None) -> dict[str, Any] | None:
+    def _claim_report(
+        self, state: State, since: float | None = None, switched: bool = True
+    ) -> dict[str, Any] | None:
         """The newest Plejd report that explains this change (and came after `since`, if given)."""
         now = time.monotonic()
-        for cue in reversed(self._reports):
+        # Newest first, but motion goes last: while someone moves about, a button or scene says more.
+        for cue in sorted(reversed(self._reports), key=lambda c: c.source["kind"] == "plejd_motion"):
             if not cue.fresh(now) or (since is not None and cue.time <= since):
+                continue
+            if cue.repeat and (since is not None or not switched):
                 continue
             if cue.fits(self.hass, state) and self._order_allows(cue, state, now):
                 cue.used.add(state.entity_id)
@@ -219,23 +236,23 @@ class Causes:
 
     # ---- the cause of one change --------------------------------------------------------------
 
-    def explain(self, state: State, reg: er.RegistryEntry | None) -> dict[str, Any]:
+    def explain(self, state: State, reg: er.RegistryEntry | None, *, switched: bool = True) -> dict[str, Any]:
         """The source of a change. `reg` is None for an alarm panel.
 
         "_at" in the result is when the cause happened; the caller takes it out."""
-        source = self._direct(state, reg is None)
+        source = self._direct(state, reg is None, switched)
         if reg is None:
             return source
         source = self._add_trigger(source, state)
         return self._no_motion(source, state, reg)
 
-    def _direct(self, state: State, is_alarm: bool) -> dict[str, Any]:
+    def _direct(self, state: State, is_alarm: bool, switched: bool) -> dict[str, Any]:
         ha = self._ha_source(state.context)
         if ha:
             # HA keeps a call's context on the entity for a few seconds, so a wall switch pressed just after
             # an HA command would wear that command's context: a Plejd report after the call explains it better.
             called = self._calls.get(state.context.id)
-            if called is not None and (report := self._claim_report(state, since=called)):
+            if called is not None and (report := self._claim_report(state, since=called, switched=switched)):
                 return report
             return ha
         if is_alarm:  # its own integration may know who changed it
@@ -243,7 +260,7 @@ class Causes:
             return {"kind": "alarm", "name": changed_by} if changed_by else {"kind": "external"}
         if self._scene_call and time.monotonic() - self._scene_call[0] <= TRIGGER_WINDOW * 2:
             return dict(self._scene_call[1])
-        return self._claim_report(state) or {"kind": "external"}
+        return self._claim_report(state, switched=switched) or {"kind": "external"}
 
     def _add_trigger(self, source: dict[str, Any], state: State) -> dict[str, Any]:
         """Add a recent plejd_panel.trigger to the cause of this change."""
@@ -291,6 +308,31 @@ class Causes:
 
     def note_motion(self, key: Any, motion: Motion) -> None:
         self._motion[key] = motion
+        if self.motion_changed:
+            self.motion_changed()
+
+    def saved_motion(self) -> list[dict[str, Any]]:
+        """The last motions, as they are stored so that a restart does not forget them."""
+        cutoff = dt_util.utcnow() - MOTION_KEEP
+        return [
+            {
+                "key": [*key[:3], sorted(key[3])] if isinstance(key, tuple) else key,
+                "when": m.when.isoformat(),
+                "cause": m.cause,
+                "lamps": None if m.lamps is None else sorted(m.lamps),
+                "room": m.room,
+            }
+            for key, m in self._motion.items()
+            if m.when is not None and m.when > cutoff
+        ]
+
+    def restore_motion(self, items: list[dict[str, Any]]) -> None:
+        for item in items:
+            key, lamps = item["key"], item["lamps"]
+            if isinstance(key, list):
+                key = (*key[:3], frozenset(key[3]))
+            if (when := dt_util.parse_datetime(item["when"])) is not None:
+                self._motion[key] = Motion(when, item["cause"], None if lamps is None else set(lamps), item["room"])
 
     def _no_motion(self, source: dict[str, Any], state: State, reg: er.RegistryEntry) -> dict[str, Any]:
         """Credit an otherwise unexplained off or dim to a lamp's Plejd motion timer, if its timing fits."""
@@ -355,10 +397,15 @@ class Causes:
                 and (cue.members is None or entity_id in cue.members)
             ):
                 return True
-            if kind == "plejd_motion" and (
-                entity_id in cue.members
-                if cue.members is not None
-                else cue.room in (None, room_of(self.hass, entity_id))
+            # Motion only switches on or turns up, so a step the other way is the fade's.
+            if (
+                kind == "plejd_motion"
+                and (switched or backwards)
+                and (
+                    entity_id in cue.members
+                    if cue.members is not None
+                    else cue.room in (None, room_of(self.hass, entity_id))
+                )
             ):
                 return True
         return False

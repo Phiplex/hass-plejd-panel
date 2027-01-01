@@ -108,6 +108,19 @@ def button_type(hass: HomeAssistant, unique_id: str) -> str:
     return ""
 
 
+def input_address(hass: HomeAssistant, unique_id: str) -> int | None:
+    """The mesh address an input ("<deviceId>:<kind>:<input>") sends from; None if the data names none."""
+    try:
+        device_id, _, number, *_ = unique_id.split(":")
+        for raw in _raw_sites(hass):
+            address = raw["inputAddress"].get(device_id, {}).get(number)
+            if address is not None and address != 255:
+                return address
+    except _SHAPE_ERRORS:
+        return None
+    return None
+
+
 def sensor_outputs(hass: HomeAssistant, unique_id: str) -> set[str]:
     """The outputs a Plejd motion sensor controls: those listing its mesh address among their groups."""
     outputs: set[str] = set()

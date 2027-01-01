@@ -82,6 +82,8 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **1.3.5** Motion is read from the sensor's own message, also when Home Assistant already shows motion. A lamp may
+  report up to 15 s after it (was 10 s). The last motion is remembered across a restart, so No motion still works.
 - **1.3.4** A spring push button's release without a press counts as a press whose message was lost.
 - **1.3.3** Names in the mesh messages include the room.
 - **1.3.2** The full level is shown inside the byte drawing, under the two level bytes. The drawing is used

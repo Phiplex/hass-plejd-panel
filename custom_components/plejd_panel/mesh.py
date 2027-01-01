@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -29,6 +30,22 @@ CMD_FAULTS = 0x002B
 TYPE_READ_REPLY = 0x03  # read (2) + ack (1)
 
 
+def is_motion(payload: bytes) -> bool:
+    """Whether a sensor message says motion: a "source" data block (type 3) whose value is 3, as pyplejd reads it."""
+    while payload:
+        head = payload[0]
+        kind, start = head & 0x0F, 1
+        if kind == 0x0F and len(payload) > 1:
+            kind, start = 0x0F + payload[1], 2
+        end = start + ((head >> 4) & 0x7) + 1
+        if len(payload) < end:
+            return False
+        if kind == 3 and payload[start] == 3:
+            return True
+        payload = payload[end:]
+    return False
+
+
 def parts(data: bytes) -> tuple[int, int, bytes]:
     """Address, command and payload of a message."""
     return data[0], int.from_bytes(data[3:5], "big"), data[5:]
@@ -40,6 +57,7 @@ class Mesh:
         self.messages: deque[tuple[float, bytes]] = deque(maxlen=2000)  # (monotonic, message), oldest first
         self._hooks: list[tuple[Any, Any, Any]] = []  # manager, its own method, ours
         self._active = True
+        self.on_motion: Callable[[int], None] | None = None  # told the address of each motion message
 
     # ---- listening ----------------------------------------------------------------------------
 
@@ -83,6 +101,9 @@ class Mesh:
         while self.messages and now - self.messages[0][0] > MESH_KEEP:
             self.messages.popleft()
         self.messages.append((now, data))
+        to, command, payload = parts(data)
+        if command == CMD_SENSOR and self.on_motion and is_motion(payload):
+            self.on_motion(to)
 
     # ---- what the button crediting asks ------------------------------------------------------
 

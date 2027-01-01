@@ -18,6 +18,7 @@ from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import site
@@ -28,6 +29,7 @@ from .const import (
     CAUSE_WINDOW,
     CONNECT_SETTLE,
     DIM_SETTLE,
+    DOMAIN,
     HELD_MAX,
     IGNORED_STATES,
     LAMP_DOMAINS,
@@ -36,6 +38,7 @@ from .const import (
     MESH_AFTER,
     MOTION_COOLDOWN,
     MOTION_WINDOW,
+    NO_MOTION_TOLERANCE,
     SCENE_WINDOW,
 )
 from .journal import Journal, dim_row, state_row
@@ -45,6 +48,10 @@ from .nightwatch import NightWatch
 from .scenes import Scenes, scene_lamps
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def motion_store(hass: HomeAssistant, entry_id: str) -> Store:
+    return Store(hass, 1, f"{DOMAIN}.motion.{entry_id}")
 
 
 class PlejdActivityLog:
@@ -61,6 +68,9 @@ class PlejdActivityLog:
         self._online: dict[str, float] = {}  # lamps that recently (re)connected: entity_id -> when
         self._switched_on: dict[str, tuple[float, dict[str, Any]]] = {}  # entity_id -> when, its "on" row
         self._pressed: dict[str, float] = {}  # input unique_id -> when, a press still waiting for its release
+        self._heard: dict[str, float] = {}  # motion sensor entity_id -> when its last motion message came
+        self._motion_store = motion_store(hass, entry.entry_id)
+        self._motion_loaded = False  # saving after a failed read would replace what is stored
 
     @property
     def entries(self) -> list[dict[str, Any]]:
@@ -69,11 +79,15 @@ class PlejdActivityLog:
     async def async_load(self) -> None:
         await self.journal.async_load()
         await self.watch.async_load()
+        self.causes.restore_motion((await self._motion_store.async_load() or {}).get("motion", []))
+        self._motion_loaded = True
 
     @callback
     def async_start(self) -> None:
         bus = self.hass.bus
         self._started = time.monotonic()
+        self.mesh.on_motion = self._on_motion_message
+        self.causes.motion_changed = self._save_motion
         self.mesh.attach()
         self._unsubs = [
             bus.async_listen("state_changed", self._on_state_changed),
@@ -92,6 +106,8 @@ class PlejdActivityLog:
         self.mesh.detach()
         self.scenes.stop()
         await self.journal.async_flush()
+        if self._motion_loaded:
+            await self._motion_store.async_save({"motion": self.causes.saved_motion()})
 
     # ---- state changes ------------------------------------------------------------------------
 
@@ -159,7 +175,7 @@ class PlejdActivityLog:
             return
         if self.journal.extend_dim(new.entity_id, after, new.last_updated.isoformat()):
             return
-        source = self.causes.explain(new, reg)
+        source = self.causes.explain(new, reg, switched=False)
         source.pop("_at", None)
         if source["kind"] == "external":
             source = self._cause_of_switch_on(new.entity_id) or source
@@ -277,7 +293,7 @@ class PlejdActivityLog:
             self.journal.save()
 
     def _on_motion(self, old: State, new: State) -> None:
-        """A Plejd motion sensor went on or off."""
+        """A Plejd motion sensor went on or off. This counts only while its messages are not heard."""
         if old.state == new.state or new.state in IGNORED_STATES:
             return
         if (reg := plejd_entry(self.hass, new.entity_id)) is None:
@@ -287,21 +303,47 @@ class PlejdActivityLog:
         stopped = old.state == "on" and new.state == "off"
         if not stopped and new.state != "on":
             return
-        name = friendly_name(new)
+        # The messages are the better clock: they also come while the sensor is already "on".
+        heard = self._heard.get(new.entity_id)
+        if heard is not None and time.monotonic() - heard <= MOTION_COOLDOWN.total_seconds() + NO_MOTION_TOLERANCE:
+            return
+        self._note_motion(reg, new, new.last_changed - MOTION_COOLDOWN if stopped else None, report=not stopped)
+
+    def _on_motion_message(self, address: int) -> None:
+        """A motion message on the mesh."""
+        for reg in er.async_get(self.hass).entities.values():
+            if reg.platform != "plejd" or reg.domain != "binary_sensor":
+                continue
+            state = self.hass.states.get(reg.entity_id)
+            if state is None or state.attributes.get("device_class") != "motion":
+                continue
+            if site.input_address(self.hass, reg.unique_id) != address:
+                continue
+            now, before = time.monotonic(), self._heard.get(reg.entity_id)
+            self._heard[reg.entity_id] = now
+            repeat = before is not None and now - before <= MOTION_COOLDOWN.total_seconds()
+            self._note_motion(reg, state, dt_util.utcnow(), report=True, repeat=repeat)
+
+    def _note_motion(self, reg, state: State, last, *, report: bool, repeat: bool = False) -> None:
+        """`last`: when motion was last seen, None while only Home Assistant's "on" is known."""
+        name = friendly_name(state)
         outputs = site.sensor_outputs(self.hass, reg.unique_id)
         lamps = {e.entity_id for e in plejd_lamps(self.hass) if e.unique_id in outputs} or None
-        room = room_of(self.hass, new.entity_id)
-        last = new.last_changed - MOTION_COOLDOWN if stopped else None
-        self.causes.note_motion(new.entity_id, Motion(last, {"kind": "plejd_nomotion", "name": name}, lamps, room))
-        if stopped:
+        room = room_of(self.hass, state.entity_id)
+        self.causes.note_motion(state.entity_id, Motion(last, {"kind": "plejd_nomotion", "name": name}, lamps, room))
+        if not report:
             return
         source = {"kind": "plejd_motion", "name": name}
         if lamps is not None:
-            self.causes.note_report(source, window=MOTION_WINDOW, want="on", members=lamps)
+            self.causes.note_motion_report(source, window=MOTION_WINDOW, want="on", members=lamps, repeat=repeat)
         elif room:
-            self.causes.note_report(source, window=MOTION_WINDOW, want="on", room=room)
+            self.causes.note_motion_report(source, window=MOTION_WINDOW, want="on", room=room, repeat=repeat)
         else:
-            self.causes.note_report(source)
+            self.causes.note_motion_report(source, repeat=repeat)
+
+    def _save_motion(self) -> None:
+        if self._motion_loaded:
+            self._motion_store.async_delay_save(lambda: {"motion": self.causes.saved_motion()}, 10)
 
     # ---- plejd_panel.trigger ------------------------------------------------------------------
 
