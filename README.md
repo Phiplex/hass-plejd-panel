@@ -5,7 +5,10 @@ The Devices and Log tabs of the sidebar dashboard from [8408323/ha-plejd](https:
 hass-plejd does all Plejd communication; this integration (`plejd_panel`) adds the panel and the Log.
 
 Install: HACS custom repository, or copy `custom_components/plejd_panel` to `<config>/custom_components/`.
-Restart, add the "Plejd Dashboard" integration. See GUIDE.md.
+Restart, add the "Plejd Dashboard" integration.
+
+**[GUIDE.md](GUIDE.md)** explains how the panel works in detail: the Log's sources and how a cause is decided,
+buttons, motion, scenes and fade, the trigger action, mesh messages, storage, timing values and limits.
 
 ## Devices tab
 Rooms are the Home Assistant areas that contain hass-plejd lights. Control lights, pick lamp symbols, order and size
