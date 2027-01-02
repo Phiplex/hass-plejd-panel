@@ -1,0 +1,131 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plejd preview</title>
+<style>body{margin:0;background:#111;--primary-background-color:#111;--card-background-color:#1c1c1c;--primary-text-color:#e1e1e1;--secondary-text-color:#9b9b9b;--primary-color:#03a9f4;--secondary-background-color:#262626;color-scheme:dark}</style>
+</head><body><plejd-panel id="p"></plejd-panel>
+<script>
+// ?nowebgl: act like a browser without WebGL (the lamps fall back to flat icons)
+if (location.search.includes("nowebgl")) {
+  const get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (t, ...a) { return /webgl/.test(t) ? null : get.call(this, t, ...a); };
+}
+</script>
+<script type="module">
+// `npm run dev`: the panel against a fake hass (no Home Assistant needed).
+import "/src/main.tsx";
+const p = document.getElementById("p");
+const ent = (id, state, attributes = {}, device_id) => ({ id, state: { entity_id: id, state, attributes: { attribution: "Plejd", ...attributes } }, reg: { entity_id: id, platform: "plejd", device_id } });
+const dim = { supported_color_modes: ["brightness"] };
+const all = [
+  ent("light.kok", "on", { friendly_name: "Kök", brightness: 140, ...dim }),
+  ent("light.kitchen", "on", { friendly_name: "Taklampa", brightness: 128, ...dim }, "d1"),
+  ent("light.kok_spot", "on", { friendly_name: "Spottar köksbänk", brightness: 255, ...dim }),
+  ent("light.kok_o", "off", { friendly_name: "Köksö", brightness: 90, ...dim }),
+  ent("light.kok_strip", "on", { friendly_name: "Bänklist", brightness: 60, ...dim }),
+  ent("light.vardagsrum", "off", { friendly_name: "Vardagsrum", ...dim }),
+  ent("light.golv", "off", { friendly_name: "Golvlampa", ...dim }),
+  ent("light.bord", "off", { friendly_name: "Bordslampa", ...dim }),
+  ent("light.vagg", "off", { friendly_name: "Vägglampa", ...dim }),
+  ent("light.hall", "off", { friendly_name: "Hall", supported_color_modes: ["onoff"] }, "d2"),
+  ent("light.porch", "unavailable", { friendly_name: "Porch", ...dim }, "d3"),
+  ent("scene.evening", "unknown", { friendly_name: "Evening" }),
+  ent("sensor.plejd_connection", new URLSearchParams(location.search).get("link") || "gateway", { friendly_name: "Plejd Connection", device_class: "enum", options: ["gateway", "ble", "disconnected"] }),
+  ent("climate.bath", "heat", { friendly_name: "Bathroom floor", temperature: 22, min_temp: 5, max_temp: 35, target_temp_step: 0.5 }),
+  ent("cover.blind", "open", { friendly_name: "Blind", supported_features: 15 }),
+  ent("binary_sensor.hall_motion", "on", { friendly_name: "Hall Motion", device_class: "motion" }, "d4"),
+  ent("sensor.hall_lux", "42", { device_class: "illuminance" }, "d4"),
+  ent("binary_sensor.kitchen_fault", "on", { device_class: "problem", active_faults: ["over_temperature"] }, "d1"),
+];
+let schedules = [{ id: 0, slot: 0, name: "Morning", days: [0, 1, 2, 3, 4], time: "06:30:00", scene: 1, fade: 5 }];
+let bindings = [];
+let settings = { transport: "auto", has_gateway: true, holiday_lights: [], holiday_window_start: "18:00", holiday_window_end: "23:00" };
+let stylesFail = Number(new URLSearchParams(location.search).get("stylesfail") || 0);
+let rooms = [
+  { room_id: "r1", name: "Kök", entity_id: "light.kok", lights: ["light.kitchen", "light.kok_spot", "light.kok_o", "light.kok_strip"] },
+  { room_id: "r2", name: "Vardagsrum", entity_id: "light.vardagsrum", lights: ["light.golv", "light.bord", "light.vagg"] },
+];
+let layout = { order: [], sizes: {} };
+const rename = (match, name) => {
+  for (const e of all.filter(match)) e.state.attributes = { ...e.state.attributes, friendly_name: name };
+  p.hass = window.mockHass = { ...window.mockHass, states: Object.fromEntries(all.map((e) => [e.id, e.state])) };
+  return {};
+};
+let layoutFail = Number(new URLSearchParams(location.search).get("layoutfail") || 0);
+const ago = (h, m = 0) => new Date(Date.now() - (h * 60 + m) * 60000).toISOString();
+const activity = [
+  { t: ago(0, 3), type: "state", entity_id: "light.kitchen", name: "Taklampa", room: "Kök", state: "on", brightness: 80, source: { kind: "user", name: "Jonathan" } },
+  { t: ago(0, 9), type: "dim", entity_id: "light.kok_strip", name: "Bänklist", room: "Kök", state: "on", from: 20, to: 80, source: { kind: "external" } },
+  { t: ago(1), type: "state", entity_id: "light.golv", name: "Golvlampa", room: "Vardagsrum", state: "off", source: { kind: "automation", name: "Kvällsljus av", trigger: "time" } },
+  { t: ago(3), type: "state", entity_id: "light.golv", name: "Golvlampa", room: "Vardagsrum", state: "on", source: { kind: "plejd_schedule", name: "Kväll" } },
+  { t: ago(5), type: "alarm", entity_id: "alarm_control_panel.verisure_alarm", name: "Verisure alarm", state: "disarmed", source: { kind: "alarm", name: "Sofia" } },
+  { t: ago(20, 30), type: "state", entity_id: "light.hall", name: "Hall", room: "Hall", state: "on", source: { kind: "plejd_motion", name: "Hall motion" } },
+  { t: ago(26), type: "state", entity_id: "light.kitchen", name: "Taklampa", room: "Kök", state: "on", source: { kind: "plejd_room", name: "Kök" } },
+  { t: ago(50), type: "state", entity_id: "light.vagg", name: "Vägglampa", room: "Vardagsrum", state: "on", source: { kind: "plejd_input", name: "Vardagsrum vägg" } },
+  { t: ago(120), type: "state", entity_id: "light.bord", name: "Bordslampa", room: "Vardagsrum", state: "off", source: { kind: "plejd_device" } },
+];
+let alerts = { enabled: false, start: "23:00", end: "06:00", targets: [], persistent: true, ignore: ["automation", "script", "plejd_schedule"], alarm: false };
+let roomsFail = Number(new URLSearchParams(location.search).get("roomsfail") || 0);
+let styles = { "light.kok_spot": "spot", "light.kok_o": "pendant", "light.kok_strip": "strip", "light.golv": "floor", "light.bord": "table", "light.vagg": "wall", "light.kitchen": "ceiling" };
+const ws = {
+  // ?roomsfail=N: the first N calls fail, like Plejd still starting up
+  "plejd/rooms": () => { if (roomsFail-- > 0) throw new Error("Unknown command."); return { rooms: rooms.map((r) => ({ ...r })) }; },
+  // ?layoutfail=N: the first N layout reads fail (Edit must stay disabled until one succeeds)
+  "plejd/room_layout/get": () => { if (layoutFail-- > 0) throw new Error("storage error"); return layout; },
+  "plejd/room_layout/set": (m) => (layout = { order: m.order, sizes: m.sizes }),
+  // renames: update the mock's states the way HA would, and hand the panel a fresh hass
+  // ?renamefail: Plejd rejects light renames (the draft must stay open with an error)
+  "plejd/lights/rename": (m) => location.search.includes("renamefail")
+    ? Promise.reject(new Error("Plejd rejected the rename"))
+    : new Promise((res) => setTimeout(() => res(rename((e) => e.id === m.entity_id, m.name)), 200)),
+  // ?stylesfail=N: the first N lamp-style reads fail (the lights must still show, and the styles arrive on retry)
+  // ?slowget[=ms]: reads answer after 400 ms (or ms) with the snapshot taken when they were sent
+  "plejd/light_styles/get": () => {
+    if (stylesFail-- > 0) throw new Error("storage error");
+    const snapshot = { styles: { ...styles } };
+    const slow = new URLSearchParams(location.search).get("slowget");
+    return slow != null ? new Promise((res) => setTimeout(() => res(snapshot), Number(slow) || 400)) : snapshot;
+  },
+  // ?setfail: saving a lamp type fails (the tile must go back to the stored type)
+  // ?slowset=ms: saves answer after ms (the write itself lands at the end)
+  "plejd/light_styles/set": (m) => new URLSearchParams(location.search).get("slowset") ? new Promise((res) => setTimeout(() => res((m.style ? styles[m.entity_id] = m.style : delete styles[m.entity_id], { styles })), Number(new URLSearchParams(location.search).get("slowset")))) : location.search.includes("setfail") ? new Promise((_, rej) => setTimeout(() => rej(new Error("storage write failed")), 300)) : (m.style ? styles[m.entity_id] = m.style : delete styles[m.entity_id], { styles }),
+  "plejd/schedules/list": () => ({ schedules, scenes: [{ index: 1, name: "Evening" }] }),
+  "plejd/schedules/add": (m) => (schedules = [...schedules, { ...m, id: schedules.length, time: m.time + ":00" }], { schedules }),
+  "plejd/schedules/delete": (m) => (schedules = schedules.filter((s) => s.id !== m.schedule_id), { schedules }),
+  "plejd/dim_bindings/list": () => ({ bindings }),
+  "plejd/dim_bindings/save": (m) => (bindings = m.bindings.map((b, i) => ({ id: i, ...b })), { bindings }),
+  "plejd/device_triggers": (m) => ({ device_kind: "remote", triggers: ["dim_up", "dim_down", "release", "press"].map((type) => ({ device_id: m.device_id, type })) }),
+  "config/area_registry/list": () => Object.values(hass.areas),
+  "config/device_registry/list": () => Object.values(hass.devices),
+  // Log tab: a few days of made-up activity, newest first
+  "plejd/activity/list": (m) => ({ entries: activity.filter((e) => !m.start || e.t >= m.start), oldest: activity.at(-1)?.t ?? null }),
+  "plejd/activity/alerts/get": () => ({ alerts, notify_services: ["mobile_app_jonathans_iphone", "mobile_app_sofias_pixel"] }),
+  "plejd/activity/alerts/set": (m) => (alerts = m.alerts, { alerts }),
+  "plejd/settings/get": () => settings,
+  "plejd/settings/set": ({ type, id, ...m }) => (settings = { ...settings, ...m }, {}),
+  "plejd/devices/scan": () => ({ bluetooth: true, devices: [{ address: "AA:BB:CC:DD:EE:01", name: "", rssi: -61, hardware_id: "36", model: "DIM-01", firmware_build_time: 0 }], room_categories: ["LivingRoom", "Kitchen", "Other"] }),
+};
+const hass = {
+  states: Object.fromEntries(all.map((e) => [e.id, e.state])),
+  entities: Object.fromEntries(all.map((e) => [e.id, e.reg])),
+  devices: { d1: { id: "d1", name: "Kitchen dimmer" }, d4: { id: "d4", name: "Hallway" }, r1: { id: "r1", name: "Hall remote" } },
+  areas: { living: { area_id: "living", name: "Living room" } },
+  // window.calls counts calls per type, for console checks
+  callWS: async (m) => { console.log("ws", m); (window.calls ??= {})[m.type] = (window.calls[m.type] || 0) + 1; (window.log ??= []).push(m.type); return ws[m.type](m); },
+  // window.fireEvent("plejd_rooms_changed") plays an event to the panel's subscriptions
+  connection: { subscribeEvents: async (cb, type) => { (window.subs ??= {})[type] = cb; return () => delete window.subs[type]; } },
+  callService: async (...a) => {
+    console.log("service", ...a);
+    (window.services ??= []).push(a);
+    (window.log ??= []).push(`${a[0]}.${a[1]}`);
+    // plejd.update_room renames the room in Plejd and reloads the entry, which tells the panel
+    if (a[0] === "plejd" && a[1] === "update_room") { rooms = rooms.map((r) => r.room_id === a[2].room_id ? { ...r, name: a[2].title } : r); setTimeout(() => window.fireEvent("plejd_rooms_changed"), 50); }
+  },
+};
+// ?halang=sv: Home Assistant's own language (the panel follows it unless one is picked in Settings)
+hass.language = new URLSearchParams(location.search).get("halang") || "en";
+// ?dark / ?light: Home Assistant in dark or light mode (the panel follows it on Auto)
+if (/[?&](dark|light)/.test(location.search)) hass.themes = { darkMode: location.search.includes("dark") };
+p.narrow = innerWidth < 600;
+window.fireEvent = (type) => window.subs?.[type]?.({ event_type: type });
+p.hass = window.mockHass = hass;
+</script></body></html>
