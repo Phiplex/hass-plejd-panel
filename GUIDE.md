@@ -1,7 +1,7 @@
 # Plejd panel: guide
 
 How the Plejd dashboard ([hass-plejd-panel](https://github.com/Phiplex/hass-plejd-panel), integration `plejd_panel`)
-works, as of version 2.1.0. Examples with names come from one Plejd installation; yours will differ.
+works, as of version 2.2.0. Examples with names come from one Plejd installation; yours will differ.
 
 ## 1. What it is
 
@@ -241,6 +241,7 @@ From `const.py`.
 |---|---|
 | Settings > Devices & services > Plejd Dashboard > Configure | Schedule fade: log only the end result |
 | Log tab | Night watch |
+| Log tab | The filters (search, period, on/off, dimming, alarm, source, room, only between): remembered in the browser until changed. **Reset filters** brings back the defaults |
 
 ## 15. Install or update
 

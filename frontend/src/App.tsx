@@ -1260,6 +1260,26 @@ const SOURCE_GROUPS: Record<string, string[]> = {
   trigger: ["trigger_light_level", "trigger_wind", "trigger_other", "trigger_timer"],
   scene: ["plejd_scene", "plejd_schedule"], alarm: ["alarm"], ext: ["external"],
 };
+// The Log's filters are remembered in the browser until changed (or reset).
+const LOG_FILTERS = "plejd_panel.log_filters";
+type LogFilters = { range: LogRange; query: string; types: { state: boolean; dim: boolean; alarm: boolean }; group: string; room: string;
+  between: { on: boolean; from: string; to: string } };
+const LOG_DEFAULTS: LogFilters = { range: "24h", query: "", types: { state: true, dim: true, alarm: true }, group: "", room: "",
+  between: { on: false, from: "23:00", to: "06:00" } };
+function savedLogFilters(): LogFilters {
+  const f: LogFilters = structuredClone(LOG_DEFAULTS);
+  try {
+    const s = JSON.parse(localStorage.getItem(LOG_FILTERS) || "{}");
+    if (s.range in LOG_RANGES) f.range = s.range;
+    if (typeof s.query === "string") f.query = s.query;
+    for (const k of ["state", "dim", "alarm"] as const) if (typeof s.types?.[k] === "boolean") f.types[k] = s.types[k];
+    if (s.group === "" || s.group in SOURCE_GROUPS) f.group = s.group;
+    if (typeof s.room === "string") f.room = s.room;
+    if (typeof s.between?.on === "boolean") f.between.on = s.between.on;
+    for (const k of ["from", "to"] as const) if (/^\d\d:\d\d$/.test(s.between?.[k] ?? "")) f.between[k] = s.between[k];
+  } catch { /* no storage, or not readable: start with the defaults */ }
+  return f;
+}
 const typeOf = (e: LogEntry) => e.type ?? (e.entity_id.startsWith("alarm_control_panel.") ? "alarm" : "state");
 
 function ActivityLog({ hass }: Ctx) {
@@ -1267,13 +1287,21 @@ function ActivityLog({ hass }: Ctx) {
   const [entries, setEntries] = useState<LogEntry[] | null>(null);
   const [more, setMore] = useState(false);
   const [error, setError] = useState("");
-  const [range, setRange] = useState<LogRange>("24h");
+  const [saved] = useState(savedLogFilters);
+  const [range, setRange] = useState<LogRange>(saved.range);
   const [extraDays, setExtraDays] = useState(0); // "load earlier" adds a day at a time, up to the 30 kept
-  const [query, setQuery] = useState("");
-  const [types, setTypes] = useState({ state: true, dim: true, alarm: true });
-  const [group, setGroup] = useState("");
-  const [room, setRoom] = useState("");
-  const [between, setBetween] = useState({ on: false, from: "23:00", to: "06:00" });
+  const [query, setQuery] = useState(saved.query);
+  const [types, setTypes] = useState(saved.types);
+  const [group, setGroup] = useState(saved.group);
+  const [room, setRoom] = useState(saved.room);
+  const [between, setBetween] = useState(saved.between);
+  useEffect(() => {
+    try { localStorage.setItem(LOG_FILTERS, JSON.stringify({ range, query, types, group, room, between })); } catch { /* private mode */ }
+  }, [range, query, types, group, room, between]);
+  const resetFilters = () => {
+    const d = structuredClone(LOG_DEFAULTS);
+    setRange(d.range); setExtraDays(0); setQuery(d.query); setTypes(d.types); setGroup(d.group); setRoom(d.room); setBetween(d.between);
+  };
   // The 24h/today cutoffs move with the clock, so re-render each minute even when no light changes.
   const [tick, setTick] = useState(0);
   // An "Outside Home Assistant" row opens to show its mesh messages; a message opens to show its bytes.
@@ -1413,7 +1441,7 @@ function ActivityLog({ hass }: Ctx) {
           <label className="f"><span>{t.log_room}</span>
             <select value={room} onChange={(e) => setRoom(e.target.value)}>
               <option value="">{t.log_any}</option>
-              {rooms.map((r) => <option key={r} value={r}>{r}</option>)}
+              {(room && !rooms.includes(room) ? [...rooms, room] : rooms).map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           </label>
           <div className="log-between">
@@ -1422,6 +1450,7 @@ function ActivityLog({ hass }: Ctx) {
             <span>{t.log_and}</span>
             <input type="time" value={between.to} disabled={!between.on} aria-label={t.nw_to} onChange={(e) => setBetween({ ...between, to: e.target.value })} />
           </div>
+          <button type="button" className="btn ghost log-reset" onClick={resetFilters}>{t.log_reset}</button>
         </div>
         <p className="muted">{fmt(t.log_count, { n: shown.length })}</p>
         {error && <p className="error">{error}</p>}

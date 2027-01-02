@@ -86,6 +86,8 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **2.2.0** The Log's filters are remembered in the browser until changed; **Reset filters** brings back the
+  defaults.
 - **2.1.0** An opened "Outside Home Assistant" row has **Show in Plejd BLE log**, when
   [pyplejd-ble-log](https://github.com/Phiplex/pyplejd-ble-log) 3.1.0 or later is installed: it opens that page at the
   time of the lamp's report.

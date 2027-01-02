@@ -25,7 +25,7 @@ after it show every change (`git diff <that commit> -- frontend`):
 - Only the Devices and Log tabs are shown. The other tabs need ha-plejd's own backend; their code is left in place,
   unused, so that a newer ha-plejd version is easier to take in.
 - Log: the sources plejd_panel adds (no motion, triggers from `plejd_panel.trigger`, a cause added to a scene or
-  automation), a source filter for triggers, reloading every minute, and "Outside Home Assistant" rows that open to
+  automation), a source filter for triggers, reloading every minute, filters remembered in the browser with a Reset filters button, and "Outside Home Assistant" rows that open to
   show their mesh messages in words and byte by byte, with a link to pyplejd-ble-log at that time when it is installed.
 - Texts for these in all six languages, and their styles.
 - `index.html` (the `npm run dev` preview with a made-up Home Assistant) uses the same names.
