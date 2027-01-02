@@ -1226,7 +1226,10 @@ type LogEntry = {
   t: string; type?: "state" | "dim" | "alarm"; entity_id: string; name: string; room?: string; state: string;
   brightness?: number; from?: number; to?: number; source: LogSource;
   mesh?: number; // how many mesh messages plejd_panel saved with an "Outside Home Assistant" row
+  t_seen?: string; // when the lamp itself reported, if the row shows its cause's time
 };
+// The page of pyplejd-ble-log (https://github.com/Phiplex/pyplejd-ble-log), if it is installed.
+const BLE_LOG_PAGE = "pyplejd-ble-log";
 type LogSource = { kind: string; name?: string; trigger?: string; system?: string; value?: string; cause?: LogSource };
 // One mesh message as plejd_panel describes it. fields: [hex, meaning, note drawn under it?]
 type MeshMessage = { offset: number; hex: string; text: string; mine: boolean; fields: string[][]; bits: string[] };
@@ -1282,6 +1285,13 @@ function ActivityLog({ hass }: Ctx) {
     // the row, less the indent and padding, at about 7.1 px per character
     setTreeWidth(Math.floor((row.clientWidth - 86) / 7.1));
     setOpenByte(openByte === key ? null : key);
+  };
+  // Opens the Plejd BLE log at the time around the lamp's own report, with all messages of that time.
+  const openBleLog = (e: LogEntry) => {
+    const at = Date.parse(e.t_seen ?? e.t) / 1000;
+    const about = `${e.name}${e.room ? ` · ${e.room}` : ""}, ${e.state}`;
+    history.pushState(null, "", `/${BLE_LOG_PAGE}?at=${at}&about=${encodeURIComponent(about)}`);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
   };
   const toggleRow = (e: LogEntry) => {
     const key = `${e.t}|${e.entity_id}`;
@@ -1455,6 +1465,9 @@ function ActivityLog({ hass }: Ctx) {
                       </Fragment>
                     );
                   })}
+                  {Array.isArray(found) && hass.panels?.[BLE_LOG_PAGE] && (
+                    <a className="to-ble" href={`/${BLE_LOG_PAGE}`} onClick={(k) => { k.preventDefault(); openBleLog(e); }}>Show in Plejd BLE log ↗</a>
+                  )}
                 </div>
               )}
               </Fragment>

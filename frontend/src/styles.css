@@ -222,6 +222,7 @@ textarea { min-height: 56px; font-family: monospace; }
 .log-mesh .bytes p { margin: 8px 0 0; font-size: 12.5px; }
 .log-mesh > div.mine { background: color-mix(in srgb, var(--pl-on) 18%, transparent); font-weight: 600; }
 .log-mesh .when { color: var(--pl-muted); min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 400; }
+.log-mesh a.to-ble { display: inline-block; margin: 8px 0 2px 72px; color: var(--pl-accent); font-weight: 600; text-decoration: none; }
 .log-mesh code { display: block; color: var(--pl-muted); font-size: 11px; font-weight: 400; overflow-wrap: anywhere; }
 .narrow .log-row { flex-wrap: wrap; }
 .narrow .log-src { flex-basis: 100%; text-align: left; padding-left: 76px; }

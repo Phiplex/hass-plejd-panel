@@ -1,7 +1,7 @@
 # Plejd panel: guide
 
 How the Plejd dashboard ([hass-plejd-panel](https://github.com/Phiplex/hass-plejd-panel), integration `plejd_panel`)
-works, as of version 2.0.0. Examples with names come from one Plejd installation; yours will differ.
+works, as of version 2.1.0. Examples with names come from one Plejd installation; yours will differ.
 
 ## 1. What it is
 
@@ -174,6 +174,10 @@ switches nothing.
   the clock and "ask for buttons" are left out.
 - Tap the row (▸) to see them in words, with the time from the change. Lines about that lamp are highlighted.
 - Tap a message to see it byte by byte, with bit values where a byte is read in bits.
+- **Show in Plejd BLE log ↗** at the bottom opens [pyplejd-ble-log](https://github.com/Phiplex/pyplejd-ble-log) at
+  the lamp's own report: every message from 20 s before to 20 s after, which can be widened or narrowed there. There,
+  **Note here** on a message writes down what caused the change. The button shows only when pyplejd-ble-log is
+  installed.
 - What the messages mean comes from `plejd_words.py`, the same file as in
   [pyplejd-ble-log](https://github.com/Phiplex/pyplejd-ble-log), so both explain a message the same way.
 

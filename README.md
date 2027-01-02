@@ -86,6 +86,9 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **2.1.0** An opened "Outside Home Assistant" row has **Show in Plejd BLE log**, when
+  [pyplejd-ble-log](https://github.com/Phiplex/pyplejd-ble-log) 3.1.0 or later is installed: it opens that page at the
+  time of the lamp's report.
 - **2.0.0** The code is tidied without changing how the Log decides where a change came from.
   - The mesh messages of an "Outside Home Assistant" row are explained by the same file as in pyplejd-ble-log, so both
     say the same: more message kinds have names (clock, ask for buttons, thermostat, and the guesses marked "not
