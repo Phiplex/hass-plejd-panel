@@ -21,6 +21,7 @@ from homeassistant.core import Context, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from . import plejd_words as words
 from . import site
 from .const import (
     CAUSE_WINDOW,
@@ -231,7 +232,7 @@ class Causes:
         if not late:
             return True
         reg = er.async_get(self.hass).async_get(state.entity_id)
-        own = site.address_book(self.hass, {}).listens(reg.unique_id) if reg else set()
+        own = words.address_book(self.hass).listens(reg.unique_id) if reg else set()
         return not self.mesh.superseded(when, own)
 
     # ---- the cause of one change --------------------------------------------------------------

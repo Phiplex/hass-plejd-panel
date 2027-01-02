@@ -6,7 +6,8 @@ from homeassistant.core import Context
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
-from custom_components.plejd_panel import activity, api, mesh, site
+from custom_components.plejd_panel import activity, api, site
+from custom_components.plejd_panel import plejd_words as words
 
 def _scene(scene_id, title, kind):
     return {"sceneId": scene_id, "title": title, "settings": json.dumps({"SceneType": kind})}
@@ -456,7 +457,7 @@ async def test_outside_row_keeps_messages_in_words(hass, freezer, hass_ws_client
     reg.async_update_entity(ids["c"], area_id=None)
     assert [(x["text"], x["mine"]) for x in lines] == [
         ("Wall input 1 pressed", False),
-        ("Order to the group of Wall input 1 (2 lights): off", False),
+        ("Order to the group of Wall input 1 (2 outputs): off", False),
         ("Scene “Fade Test” (started by an input)", True),  # the lamp is in the scene
         ("Order to light.c: on", True),
         ("light.c reports: on, 100%", True),
@@ -464,33 +465,34 @@ async def test_outside_row_keeps_messages_in_words(hass, freezer, hass_ws_client
     assert lines[0]["offset"] == -5.0
     for line in lines:  # the byte view covers every byte of the message, in order
         assert "".join(h.replace(" ", "") for h, *_ in line["fields"]) == line["hex"]
-    assert lines[2]["bits"] == ["01 = 00000001. Bit 7 = 0: on. Bits 0-6 = 1: scene number."]
+    assert lines[2]["bits"][:2] == ["01 = 00000001. Bit 7 = 0: on. Bits 0-6 = 1: scene number.",
+                                 "Outputs in the scene (from site data):"]
     assert lines[4]["fields"][-2] == ["ff", "level, main part: 255 of 255 = 100%"]
     await log.async_stop()
 
 
 def test_sensor_data_is_split_into_blocks():
-    fields, bits = mesh._anatomy(site.AddressBook({}), bytes.fromhex("b901100420030e3f0b005d01d91600001f07015c"))
+    fields, bits = words.anatomy(words.AddressBook({}), "rx", bytes.fromhex("b901100420030e3f0b005d01d91600001f07015c"))[:2]
     assert [h for h, _ in fields[4:]] == ["03", "0e", "3f 0b", "00 5d 01 d9", "16", "00 00", "1f 07", "01 5c"]
     assert len(bits) == 4
 
 
 def test_level_bytes_are_one_number_low_byte_first():
-    fields, bits = mesh._anatomy(site.AddressBook({}), bytes.fromhex("250110009801242500"))
+    fields, bits = words.anatomy(words.AddressBook({}), "rx", bytes.fromhex("250110009801242500"))[:2]
     assert [f[0] for f in fields[5:7]] == ["24", "25"]
     assert fields[5][2] == "With decimals: 0x2524 = 9508 of 65535 = 14.51%" and bits == []
 
 
 def test_read_reply_and_fault_flags_are_labelled():
-    book = site.AddressBook({})
-    fields, _ = mesh._anatomy(book, bytes.fromhex("33010300381b00"))
+    book = words.AddressBook({})
+    fields = words.anatomy(book, "rx", bytes.fromhex("33010300381b00"))[0]
     assert fields[2] == ["03", "message type: reply to a read request"]
-    text, _ = mesh._words(book, set(), *mesh.parts(bytes.fromhex("000110002b")))
-    assert text == "Fault flags, address 0 (0x002b, name from another project, not confirmed)"
+    text = words.describe(book, "rx", bytes.fromhex("000110002b"))
+    assert text == "Fault flags, everyone (0x002b, name from another project, not confirmed)"
 
 
 def test_names_from_site_data_include_the_room():
-    book = site.AddressBook({})
+    book = words.AddressBook({})
     book.add({"devices": [{"deviceId": "D", "title": "Lamp", "roomId": "r"}], "rooms": [{"roomId": "r", "title": "Hall"}],
               "outputAddress": {"D": {"0": 7}}})
     assert book.target(7) == "Lamp · Hall"

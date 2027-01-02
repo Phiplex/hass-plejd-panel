@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
+import { Fragment, createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { LANGS, T, pick } from "./i18n";
 import { DEFAULT_STYLE, LAMP_STYLES, LampStyle, lampImage } from "./lamps";
 import { BindingForm, PRESS_ACTIONS, PressRow, Theme, Trigger, buildBinding, buildSchedule, clampPosition, fmt, isDark, moveId, orderIds, siteSummary, stepTemperature, triggerLabel } from "./logic";
@@ -38,7 +38,7 @@ const ownerName = (hass: any, reg: Reg, s: St) => {
 };
 
 export default function App({ hass, narrow }: { hass: any; narrow: boolean }) {
-  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem("plejd_tab") as Tab) || "devices");
+  const [tab, setTab] = useState<Tab>(() => (localStorage.getItem("plejd_tab") === "log" ? "log" : "devices"));
   const go = (x: Tab) => { setTab(x); localStorage.setItem("plejd_tab", x); };
   // Per browser, like HA's own language setting; null follows HA.
   const [lang, setLangState] = useState<string | null>(() => localStorage.getItem("plejd_lang"));
@@ -75,7 +75,7 @@ export default function App({ hass, narrow }: { hass: any; narrow: boolean }) {
             </div>
             <div className="hero-actions">
               <nav className="tabs">
-                {TABS.map((x) => <button key={x} className={tab === x ? "on" : ""} aria-current={tab === x ? "page" : undefined} onClick={() => go(x)}>{tabLabels[x]}</button>)}
+                {TABS.filter((x) => x === "devices" || x === "log").map((x) => <button key={x} className={tab === x ? "on" : ""} aria-current={tab === x ? "page" : undefined} onClick={() => go(x)}>{tabLabels[x]}</button>)}
               </nav>
               <button className="theme-btn" onClick={() => setTheme(dark ? "light" : "dark")}
                 title={dark ? t.theme_light : t.theme_dark} aria-label={dark ? t.theme_light : t.theme_dark}>{dark ? "☀️" : "🌙"}</button>
@@ -124,7 +124,7 @@ function Hero({ hass, compact, onFaults }: Ctx & { compact: boolean; onFaults: (
   const sum = siteSummary(states, rooms);
   const allOff = () => {
     setBusy(true); setError("");
-    hass.callService("plejd", "all_off", {})
+    hass.callService("plejd_panel", "all_off", {})
       .catch((e: any) => setError(fmt(t.site_off_failed, { error: errMsg(e) })))
       .finally(() => setBusy(false));
   };
@@ -165,7 +165,7 @@ function useRooms(hass: any): Room[] | null {
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
-    const load = () => hass.callWS({ type: "plejd/rooms" })
+    const load = () => hass.callWS({ type: "plejd_panel/rooms" })
       .then((r: any) => { if (!cancelled) setRooms(r.rooms); })
       .catch(() => { if (!cancelled) timer = window.setTimeout(load, 5000); });
     load();
@@ -242,14 +242,14 @@ function Lights({ hass }: Ctx) {
     let cancelled = false;
     let timer = 0;
     let styleTimer = 0;
-    const load = () => hass.callWS({ type: "plejd/rooms" })
+    const load = () => hass.callWS({ type: "plejd_panel/rooms" })
       .then((r: any) => { if (!cancelled) { setRooms(r.rooms); setError(""); } })
       .catch((e: any) => { if (!cancelled) { setError(errMsg(e)); timer = window.setTimeout(load, 5000); } });
     // Lamp styles are cosmetic and load on their own: until they do, every lamp keeps the default look.
     const loadStyles = () => {
       const startedAt = edits.current;
       const startedDuringSave = pendingSaves.current > 0;
-      return hass.callWS({ type: "plejd/light_styles/get" })
+      return hass.callWS({ type: "plejd_panel/light_styles/get" })
         .then((r: any) => {
           if (cancelled) return;
           // An edit or save overlapped this read, so it may predate that write: read again once things
@@ -271,7 +271,7 @@ function Lights({ hass }: Ctx) {
     loadStyles();
     // Card order/sizes are cosmetic: until they load, the cards use their natural order and size.
     let layoutTimer = 0;
-    const loadLayout = () => hass.callWS({ type: "plejd/room_layout/get" })
+    const loadLayout = () => hass.callWS({ type: "plejd_panel/room_layout/get" })
       .then((r: any) => { if (!cancelled) { setLayout(r); setLayoutLoaded(true); } })
       .catch((e: any) => {
         if (cancelled) return;
@@ -287,7 +287,7 @@ function Lights({ hass }: Ctx) {
     const seq = (saveSeq.current[entity_id] = (saveSeq.current[entity_id] || 0) + 1);
     const latest = () => saveSeq.current[entity_id] === seq;
     setStyles((cur) => ({ ...cur, [entity_id]: style }));
-    return hass.callWS({ type: "plejd/light_styles/set", entity_id, style })
+    return hass.callWS({ type: "plejd_panel/light_styles/set", entity_id, style })
       .then((r: any) => {
         confirmed.current = r.styles;
         // An older save finishing after a newer pick must not overwrite that pick on screen.
@@ -351,15 +351,15 @@ function Lights({ hass }: Ctx) {
     const layoutChanged = JSON.stringify([draft.order, draft.sizes]) !== JSON.stringify([base.order, base.sizes]);
     // Cosmetic and local: in parallel.
     await Promise.all([
-      ...(layoutChanged ? [attempt(() => hass.callWS({ type: "plejd/room_layout/set", order: draft.order, sizes: draft.sizes }).then((r: any) => setLayout(r)))] : []),
+      ...(layoutChanged ? [attempt(() => hass.callWS({ type: "plejd_panel/room_layout/set", order: draft.order, sizes: draft.sizes }).then((r: any) => setLayout(r)))] : []),
       ...Object.entries(draft.styles)
         .filter(([id, style]) => style !== (base.styles[id] ?? DEFAULT_STYLE))
         .map(([id, style]) => attempt(() => setStyle(id, style))),
     ]);
     // Renames write to the Plejd cloud: one at a time, lights before rooms (a room rename reloads the
     // integration, and a light rename can't run while it does).
-    for (const id of lightRenames) await attempt(() => hass.callWS({ type: "plejd/lights/rename", entity_id: id, name: draft.lightNames[id].trim() }));
-    for (const id of roomRenames) await attempt(() => hass.callService("plejd", "update_room", { room_id: id, title: draft.roomNames[id].trim() }));
+    for (const id of lightRenames) await attempt(() => hass.callWS({ type: "plejd_panel/lights/rename", entity_id: id, name: draft.lightNames[id].trim() }));
+    for (const id of roomRenames) await attempt(() => hass.callService("plejd_panel", "update_room", { room_id: id, title: draft.roomNames[id].trim() }));
     setBusy(false);
     if (errors.length) setSaveError(fmt(t.edit_save_failed, { error: errors.join("; ") }));
     else setDraft(null);
@@ -747,7 +747,7 @@ function AppSchedules({ hass }: Ctx) {
   const [error, setError] = useState("");
   const load = () => {
     setError("");
-    hass.callWS({ type: "plejd/schedules/cloud" })
+    hass.callWS({ type: "plejd_panel/schedules/cloud" })
       .then((r: any) => setList(r.schedules || []))
       .catch((e: any) => setError(fmt(t.app_schedules_failed, { error: errMsg(e) })));
   };
@@ -792,7 +792,7 @@ function Schedules({ hass }: Ctx) {
 
   const load = () => {
     setLoadError("");
-    hass.callWS({ type: "plejd/schedules/list" })
+    hass.callWS({ type: "plejd_panel/schedules/list" })
       .then((r: any) => { setList(r.schedules || []); setScenes(r.scenes || []); })
       .catch((e: any) => setLoadError(fmt(t.schedules_load_failed, { error: errMsg(e) })));
   };
@@ -815,7 +815,7 @@ function Schedules({ hass }: Ctx) {
   const add = () => {
     let payload;
     try { payload = buildSchedule(form, t); } catch (e) { setError(errMsg(e)); setNotice(""); return; }
-    run({ type: "plejd/schedules/add", ...payload }, () => setForm(EMPTY_SCHEDULE));
+    run({ type: "plejd_panel/schedules/add", ...payload }, () => setForm(EMPTY_SCHEDULE));
   };
   const sceneName = (i: number) => scenes.find((s) => s.index === i)?.name || fmt(t.scene_n, { n: i });
   const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
@@ -832,7 +832,7 @@ function Schedules({ hass }: Ctx) {
                 <div>{s.name}</div>
                 <div className="muted">{s.days?.length ? s.days.map((d) => t.weekdays[d]).join(", ") : "—"} · {s.time} · {sceneName(s.scene)}{s.fade ? ` · ${fmt(t.fade_s, { n: s.fade })}` : ""}</div>
               </div>
-              <button className="btn danger" disabled={busy} onClick={() => run({ type: "plejd/schedules/delete", schedule_id: s.id })}>{t.delete}</button>
+              <button className="btn danger" disabled={busy} onClick={() => run({ type: "plejd_panel/schedules/delete", schedule_id: s.id })}>{t.delete}</button>
             </div>
           ))}
           {!list.length && <Empty text={t.no_schedules} />}
@@ -882,7 +882,7 @@ function Bindings({ hass, reg }: RegCtx) {
 
   const load = () => {
     setLoadError("");
-    hass.callWS({ type: "plejd/dim_bindings/list" })
+    hass.callWS({ type: "plejd_panel/dim_bindings/list" })
       .then((r: any) => setList(r.bindings || []))
       .catch((e: any) => setLoadError(fmt(t.bindings_load_failed, { error: errMsg(e) })));
   };
@@ -894,7 +894,7 @@ function Bindings({ hass, reg }: RegCtx) {
     setError(""); setNotice("");
     if (!device || triggers[device]) return;
     try {
-      const r = await hass.callWS({ type: "plejd/device_triggers", device_id: device });
+      const r = await hass.callWS({ type: "plejd_panel/device_triggers", device_id: device });
       setTriggers((cur) => ({ ...cur, [device]: { triggers: r.triggers || [], kind: r.device_kind || "remote" } }));
     } catch (e) {
       setError(fmt(t.triggers_load_failed, { error: errMsg(e) }));
@@ -903,7 +903,7 @@ function Bindings({ hass, reg }: RegCtx) {
   const save = async (bindings: any[], resetForm: boolean) => {
     setBusy(true); setError(""); setNotice("");
     try {
-      const r = await hass.callWS({ type: "plejd/dim_bindings/save", bindings });
+      const r = await hass.callWS({ type: "plejd_panel/dim_bindings/save", bindings });
       setList(r.bindings || []);
       setNotice(t.saved);
       if (resetForm) setForm(EMPTY_BINDING); // a delete must not wipe an in-progress add
@@ -1060,7 +1060,7 @@ function Settings({ hass }: Ctx) {
 
   const load = () => {
     setLoadError("");
-    hass.callWS({ type: "plejd/settings/get" })
+    hass.callWS({ type: "plejd_panel/settings/get" })
       .then((r: SettingsData) => { setSaved(r); setDraft(r); })
       .catch((e: any) => setLoadError(fmt(t.settings_load_failed, { error: errMsg(e) })));
   };
@@ -1079,7 +1079,7 @@ function Settings({ hass }: Ctx) {
     setBusy(true); setError(""); setNotice("");
     try {
       const { transport, holiday_lights, holiday_window_start, holiday_window_end, sync_areas } = draft;
-      const r = await hass.callWS({ type: "plejd/settings/set", transport, holiday_lights, holiday_window_start, holiday_window_end, sync_areas });
+      const r = await hass.callWS({ type: "plejd_panel/settings/set", transport, holiday_lights, holiday_window_start, holiday_window_end, sync_areas });
       setNotice(r.reload_failed || t.saved);
       load();
     } catch (e) {
@@ -1144,14 +1144,14 @@ function AddDevice({ hass }: Ctx) {
 
   const rescan = () => {
     setError(""); setNotice(""); setPicked(null);
-    hass.callWS({ type: "plejd/devices/scan" }).then(setScan).catch((e: any) => setError(errMsg(e)));
+    hass.callWS({ type: "plejd_panel/devices/scan" }).then(setScan).catch((e: any) => setError(errMsg(e)));
   };
   const add = async () => {
     if (!picked) return;
     if (!name.trim()) { setError(t.enter_name); return; }
     setBusy(true); setError(""); setNotice("");
     try {
-      await hass.callService("plejd", "add_device", {
+      await hass.callService("plejd_panel", "add_device", {
         device_address: picked.address,
         name: name.trim(),
         hardware_id: picked.hardware_id,
@@ -1224,14 +1224,38 @@ function Language({ lang, setLang, theme, setTheme }: {
 
 type LogEntry = {
   t: string; type?: "state" | "dim" | "alarm"; entity_id: string; name: string; room?: string; state: string;
-  brightness?: number; from?: number; to?: number; source: { kind: string; name?: string; trigger?: string };
+  brightness?: number; from?: number; to?: number; source: LogSource;
+  mesh?: number; // how many mesh messages plejd_panel saved with an "Outside Home Assistant" row
 };
+type LogSource = { kind: string; name?: string; trigger?: string; system?: string; value?: string; cause?: LogSource };
+// One mesh message as plejd_panel describes it. fields: [hex, meaning, note drawn under it?]
+type MeshMessage = { offset: number; hex: string; text: string; mine: boolean; fields: string[][]; bits: string[] };
+
+// The byte drawing: each byte group with a line down to its meaning, or a plain list if that is wider than `room`.
+function byteTree(fields: string[][], room: number) {
+  const at: number[] = [];
+  let col = 0;
+  for (const [hex] of fields) { at.push(col); col += hex.length + 3; }
+  const bars = (n: number) => { let line = ""; for (let i = 0; i < n; i++) line = line.padEnd(at[i]) + "|"; return line; };
+  const lines = [fields.map(([hex]) => hex).join("   "), bars(fields.length)];
+  for (let i = fields.length - 1; i >= 0; i--) {
+    lines.push((bars(i).padEnd(at[i]) + "+").padEnd(col, "-") + " " + fields[i][1]);
+    if (fields[i][2]) lines.push(bars(i).padEnd(at[i] + 2) + fields[i][2]);
+  }
+  if (Math.max(...lines.map((line) => line.length)) > room) {
+    const w = Math.max(...fields.map(([hex]) => hex.length));
+    return fields.map(([hex, meaning, note]) => `${hex.padEnd(w)}  ${meaning}` + (note ? `\n${" ".repeat(w + 2)}${note}` : "")).join("\n");
+  }
+  return lines.join("\n");
+}
 const LOG_RANGES = { today: 0, "24h": 1, "7d": 7, "30d": 30 } as const;
 type LogRange = keyof typeof LOG_RANGES;
 // Source kinds grouped the way people think about them, for the source filter.
 const SOURCE_GROUPS: Record<string, string[]> = {
   ha: ["user"], auto: ["automation", "script"], app: ["plejd_room", "plejd_device"], switch: ["plejd_input"],
-  motion: ["plejd_motion"], scene: ["plejd_scene", "plejd_schedule"], alarm: ["alarm"], ext: ["external"],
+  motion: ["plejd_motion", "plejd_nomotion", "trigger_motion", "trigger_nomotion"],
+  trigger: ["trigger_light_level", "trigger_wind", "trigger_other", "trigger_timer"],
+  scene: ["plejd_scene", "plejd_schedule"], alarm: ["alarm"], ext: ["external"],
 };
 const typeOf = (e: LogEntry) => e.type ?? (e.entity_id.startsWith("alarm_control_panel.") ? "alarm" : "state");
 
@@ -1248,7 +1272,24 @@ function ActivityLog({ hass }: Ctx) {
   const [room, setRoom] = useState("");
   const [between, setBetween] = useState({ on: false, from: "23:00", to: "06:00" });
   // The 24h/today cutoffs move with the clock, so re-render each minute even when no light changes.
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
+  // An "Outside Home Assistant" row opens to show its mesh messages; a message opens to show its bytes.
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const [mesh, setMesh] = useState<Record<string, MeshMessage[] | string>>({});
+  const [openByte, setOpenByte] = useState<string | null>(null);
+  const [treeWidth, setTreeWidth] = useState(80); // characters of the byte drawing that fit
+  const pickBytes = (row: HTMLElement, key: string) => {
+    // the row, less the indent and padding, at about 7.1 px per character
+    setTreeWidth(Math.floor((row.clientWidth - 86) / 7.1));
+    setOpenByte(openByte === key ? null : key);
+  };
+  const toggleRow = (e: LogEntry) => {
+    const key = `${e.t}|${e.entity_id}`;
+    setOpenRow(openRow === key ? null : key);
+    if (openRow !== key) hass.callWS({ type: "plejd_panel/activity/mesh", t: e.t, entity_id: e.entity_id })
+      .then((r: any) => setMesh((m) => ({ ...m, [key]: r.messages })))
+      .catch((err: any) => setMesh((m) => ({ ...m, [key]: errMsg(err) })));
+  };
   useEffect(() => {
     const id = window.setInterval(() => setTick((n) => n + 1), 60e3);
     return () => clearInterval(id);
@@ -1271,25 +1312,32 @@ function ActivityLog({ hass }: Ctx) {
     let cancelled = false;
     let timer = 0;
     // Retried like the room loader: during a reload the log isn't back yet (not_loaded) for a moment.
-    const load = () => hass.callWS({ type: "plejd/activity/list", start: start.toISOString(), limit: 50000 })
+    const load = () => hass.callWS({ type: "plejd_panel/activity/list", start: start.toISOString(), limit: 50000 })
       .then((r: any) => { if (!cancelled) { setEntries(r.entries); setMore(Boolean(r.oldest) && new Date(r.oldest) < start); setError(""); } })
       .catch((e: any) => { if (!cancelled) { setError(errMsg(e)); timer = window.setTimeout(load, 5000); } });
     load();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [key, startKey]);
+  }, [key, startKey, tick]);
 
   const locale = t.lang === "nb" ? "nb-NO" : t.lang;
   // HA's own 12/24-hour setting wins over the language's default ("language" = follow the language).
   const tf = hass.locale?.time_format;
   const hourCycle = tf === "24" ? { hourCycle: "h23" as const } : tf === "12" ? { hourCycle: "h12" as const } : {};
-  const sourceLabel = (src: LogEntry["source"]) => {
+  const sourceLabel = (src: LogSource): string => {
     const templates: Record<string, string> = {
       user: t.src_user, automation: t.src_automation, script: t.src_script, plejd_room: t.src_plejd_room,
       plejd_device: t.src_plejd_device, plejd_input: t.src_plejd_input, alarm: t.src_alarm,
       plejd_scene: t.src_plejd_scene, plejd_schedule: t.src_plejd_schedule, plejd_motion: t.src_plejd_motion,
+      plejd_nomotion: t.src_plejd_nomotion, trigger_motion: t.src_plejd_motion, trigger_nomotion: t.src_plejd_nomotion,
+      trigger_light_level: t.src_trigger_light, trigger_wind: t.src_trigger_wind, trigger_other: t.src_trigger_other,
+      trigger_timer: t.src_trigger_timer,
     };
-    const text = fmt(templates[src.kind] ?? t.src_external, { name: src.name ?? "" });
-    return src.trigger ? `${text} · ${fmt(t.log_trigger, { trigger: src.trigger })}` : text;
+    // a trigger names its system and value; a Plejd motion sensor is "Plejd <name>" unless the source says otherwise
+    const name = src.kind.startsWith("trigger_") ? [src.system, src.name].filter(Boolean).join(" ") + (src.value ? `, ${src.value}` : "")
+      : src.kind === "plejd_motion" || src.kind === "plejd_nomotion" ? `${src.system ?? "Plejd"} ${src.name ?? ""}` : src.name ?? "";
+    const text = fmt(templates[src.kind] ?? t.src_external, { name });
+    const withTrigger = src.trigger ? `${text} · ${fmt(t.log_trigger, { trigger: src.trigger })}` : text;
+    return src.cause ? `${withTrigger} · ${sourceLabel(src.cause)}` : withTrigger;
   };
   const stateLabel = (e: LogEntry) => {
     const kind = typeOf(e);
@@ -1315,7 +1363,7 @@ function ActivityLog({ hass }: Ctx) {
   const shown = all.filter((e) =>
     new Date(e.t) >= start
     && types[typeOf(e)]
-    && (!group || SOURCE_GROUPS[group].includes(e.source.kind))
+    && (!group || SOURCE_GROUPS[group].includes(e.source.kind) || SOURCE_GROUPS[group].includes(e.source.cause?.kind as string))
     && (!room || e.room === room)
     && (!between.on || inWindow(new Date(e.t)))
     && (!q || [e.name, e.room, sourceLabel(e.source), stateLabel(e)].some((x) => x?.toLowerCase().includes(q))));
@@ -1327,7 +1375,7 @@ function ActivityLog({ hass }: Ctx) {
   }
   const groupLabels: Record<string, string> = {
     ha: t.srcgrp_ha, auto: t.srcgrp_auto, app: t.srcgrp_app, switch: t.srcgrp_switch,
-    motion: t.srcgrp_motion, scene: t.srcgrp_scene, alarm: t.srcgrp_alarm, ext: t.srcgrp_ext,
+    motion: t.srcgrp_motion, trigger: t.srcgrp_trigger, scene: t.srcgrp_scene, alarm: t.srcgrp_alarm, ext: t.srcgrp_ext,
   };
   const rangeLabels: Record<LogRange, string> = { today: t.range_today, "24h": t.range_24h, "7d": t.range_7d, "30d": t.range_30d };
   const maxExtra = Math.max(0, 30 - LOG_RANGES[range]);
@@ -1372,14 +1420,46 @@ function ActivityLog({ hass }: Ctx) {
         {days.map(([label, list]) => (
           <div key={label} className="log-day">
             <h3>{label}</h3>
-            {list.map((e, i) => (
-              <div key={`${e.t}-${e.entity_id}-${i}`} className={`row line log-row log-${typeOf(e)}`}>
+            {list.map((e, i) => {
+              const rowKey = `${e.t}|${e.entity_id}`;
+              const open = Boolean(e.mesh) && openRow === rowKey;
+              const found = open ? mesh[rowKey] : undefined;
+              const press = (k: React.KeyboardEvent, act: () => void) => { if (k.key === "Enter" || k.key === " ") { k.preventDefault(); act(); } };
+              return (
+              <Fragment key={`${e.t}-${e.entity_id}-${i}`}>
+              <div className={`row line log-row log-${typeOf(e)}${e.mesh ? " click" : ""}`}
+                {...(e.mesh ? { role: "button", tabIndex: 0, "aria-expanded": open, onClick: () => toggleRow(e), onKeyDown: (k: React.KeyboardEvent) => press(k, () => toggleRow(e)) } : {})}>
                 <span className="log-time">{new Date(e.t).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit", ...hourCycle })}</span>
                 <span className={`dot ${e.state === "on" || e.state.startsWith("armed") || e.state === "triggered" ? "on" : ""}`} />
                 <span className="grow"><strong>{e.name}</strong>{e.room && <span className="muted"> · {e.room}</span>} · {stateLabel(e)}</span>
-                <span className={`muted log-src src-${e.source.kind}`}>{sourceLabel(e.source)}</span>
+                <span className={`muted log-src src-${e.source.kind}`}>{e.mesh ? `${sourceLabel(e.source)} ${open ? "▾" : "▸"}` : sourceLabel(e.source)}</span>
               </div>
-            ))}
+              {open && (
+                <div className="log-mesh">
+                  {found === undefined ? "…" : typeof found === "string" ? found : found.map((m, n) => {
+                    const byteKey = `${rowKey}|${n}`;
+                    const tree = byteTree(m.fields, treeWidth);
+                    return (
+                      <Fragment key={n}>
+                        <div className={m.mine ? "mine" : ""} role="button" tabIndex={0} aria-expanded={openByte === byteKey}
+                          onClick={(k) => pickBytes(k.currentTarget, byteKey)} onKeyDown={(k) => press(k, () => pickBytes(k.currentTarget as HTMLElement, byteKey))}>
+                          <span className="when">{`${m.offset > 0 ? "+" : ""}${m.offset.toFixed(1)} s`}</span>
+                          <span>{m.text}<code>{m.hex}</code></span>
+                        </div>
+                        {openByte === byteKey && (
+                          <div className="bytes">
+                            <pre style={{ whiteSpace: tree.includes("+-") ? "pre" : "pre-wrap" }}>{tree}</pre>
+                            {m.bits.map((b, j) => <p key={j}>{b}</p>)}
+                          </div>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </div>
+              )}
+              </Fragment>
+              );
+            })}
           </div>
         ))}
         {more && extraDays < maxExtra && <div className="actions"><button className="btn ghost" onClick={() => setExtraDays(extraDays + 1)}>{t.log_earlier}</button></div>}
@@ -1405,7 +1485,7 @@ function NightWatch({ hass }: Ctx) {
     let cancelled = false;
     let timer = 0;
     // Retried: during a Plejd reload the settings aren't back yet (not_loaded) for a moment.
-    const load = () => hass.callWS({ type: "plejd/activity/alerts/get" })
+    const load = () => hass.callWS({ type: "plejd_panel/activity/alerts/get" })
       .then((r: any) => { if (!cancelled) { setSaved(r.alerts); setDraft(r.alerts); setServices(r.notify_services); setError(""); } })
       .catch((e: any) => { if (!cancelled) { setError(errMsg(e)); timer = window.setTimeout(load, 5000); } });
     load();
@@ -1417,7 +1497,7 @@ function NightWatch({ hass }: Ctx) {
   const save = async () => {
     setBusy(true); setError(""); setNotice("");
     try {
-      const r = await hass.callWS({ type: "plejd/activity/alerts/set", alerts: draft });
+      const r = await hass.callWS({ type: "plejd_panel/activity/alerts/set", alerts: draft });
       setSaved(r.alerts); setDraft(r.alerts); setNotice(t.saved);
     } catch (e) {
       setError(errMsg(e));

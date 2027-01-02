@@ -39,5 +39,5 @@ class PlejdPanel extends HTMLElement {
 // A module only runs once per URL, so finding the element already defined means a newer build was just
 // loaded into a page still running the old one (panel.py versions the URL); custom elements can't be
 // redefined, so reload to actually run it.
-if (customElements.get("plejd-panel")) location.reload();
-else customElements.define("plejd-panel", PlejdPanel);
+if (customElements.get("plejd-panel-lite")) location.reload();
+else customElements.define("plejd-panel-lite", PlejdPanel);

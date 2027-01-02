@@ -1,7 +1,8 @@
 """The activity log behind the dashboard's Log tab.
 
 Listens to Home Assistant and turns state changes of hass-plejd lights and switches (and alarm panels) into log
-rows that say where each change came from. It reads no Bluetooth and switches nothing.
+rows that say where each change came from. It also listens to the mesh messages hass-plejd receives (mesh.py), but
+sends nothing and switches nothing.
 
     events in  ->  this module  ->  causes.py  (why)
                                 ->  scenes.py  (scenes, schedules, fade, check)
@@ -21,6 +22,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from . import plejd_words as words
 from . import site
 from .causes import Causes, Motion
 from .const import (
@@ -192,7 +194,7 @@ class PlejdActivityLog:
         if reg is None or row["source"]["kind"] != "external":
             return
         when = time.monotonic()
-        own = site.address_book(self.hass, {}).listens(reg.unique_id)
+        own = words.address_book(self.hass).listens(reg.unique_id)
 
         @callback
         def collect(_now) -> None:
@@ -210,20 +212,7 @@ class PlejdActivityLog:
         """The saved mesh messages of one row, in words."""
         for row in reversed(self.entries):
             if row["t"] == t and row["entity_id"] == entity_id and "mesh" in row:
-                names = {}
-
-                def named(entry: er.RegistryEntry, name: str) -> str:
-                    """With the room, since two rooms can have lamps of the same name."""
-                    room = room_name(self.hass, entry)
-                    return f"{name} · {room}" if room else name
-
-                for entry in er.async_get(self.hass).entities.values():
-                    if entry.platform == "plejd" and (state := self.hass.states.get(entry.entity_id)):
-                        if entry.domain in LAMP_DOMAINS:
-                            names[entry.unique_id] = named(entry, friendly_name(state))
-                        elif entry.unique_id.endswith(":press"):
-                            names[entry.unique_id.removesuffix(":press")] = named(entry, friendly_name(state).removesuffix(" pressed"))
-                return self.mesh.describe(row, names)
+                return self.mesh.describe(row)
         return []
 
     def _cause_of_switch_on(self, entity_id: str) -> dict[str, Any] | None:

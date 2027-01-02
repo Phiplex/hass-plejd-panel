@@ -70,18 +70,27 @@ The call and the lamp's report may arrive in either order, up to 10 s apart (15 
 | `causes.py` | Why a lamp changed |
 | `scenes.py` | Scene and schedule names, check, fade |
 | `journal.py` | Rows: building, dim merging, storage |
-| `mesh.py` | Keeps the mesh messages hass-plejd receives and puts them into words |
-| `site.py` | The only reader of hass-plejd's site data |
+| `mesh.py` | Keeps the mesh messages hass-plejd receives, for the rows and the button crediting |
+| `plejd_words.py` | What the mesh messages mean and who is who on the mesh. **Shared:** the identical file is in [pyplejd-ble-log](https://github.com/Phiplex/pyplejd-ble-log), so both explain a message the same way; change it there first |
+| `site.py` | Reads hass-plejd's site data for scenes, schedules, timers and buttons |
 | `nightwatch.py` | Alerts |
 | `api.py` | The action and websocket commands |
 | `lamps.py`, `const.py` | Helpers, timing values |
 | `room_ws.py`, `panel.py` | Devices tab, sidebar entry |
 
-`www/panel.js` is a built bundle; its source is not in this repository.
+`www/panel.js` is built from `frontend/` (ha-plejd's dashboard with plejd_panel's changes); see `frontend/README.md`.
 
 Tests: `pip install -r requirements_test.txt && pytest`
 
 ## Versions
+- **2.0.0** The code is tidied without changing how the Log decides where a change came from.
+  - The mesh messages of an "Outside Home Assistant" row are explained by the same file as in pyplejd-ble-log, so both
+    say the same: more message kinds have names (clock, ask for buttons, thermostat, and the guesses marked "not
+    confirmed"), all message types are labelled, sensors, buttons and gateways are named, a scene's byte view lists
+    its outputs, and groups say "outputs" instead of "lights".
+  - The dashboard's source is in the repository (`frontend/`). The rebuilt dashboard was checked against 1.3.5's
+    in a browser, step by step, and shows the same.
+  - Renaming a room that does not exist gives a clear error message.
 - **1.3.5** Motion is read from the sensor's own message, also when Home Assistant already shows motion. A lamp may
   report up to 15 s after it (was 10 s). The last motion is remembered across a restart, so No motion still works.
 - **1.3.4** A spring push button's release without a press counts as a press whose message was lost.

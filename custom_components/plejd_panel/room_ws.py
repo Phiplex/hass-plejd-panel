@@ -12,6 +12,7 @@ import asyncio
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -157,7 +158,7 @@ async def _all_off(call: ServiceCall) -> None:
 async def _update_room(call: ServiceCall) -> None:
     areas = ar.async_get(call.hass)
     if areas.async_get_area(call.data["room_id"]) is None:
-        raise vol.Invalid("Unknown room")
+        raise ServiceValidationError(f"Unknown room: {call.data['room_id']}")
     areas.async_update(call.data["room_id"], name=call.data["title"])
 
 
